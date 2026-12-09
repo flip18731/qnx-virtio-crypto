@@ -36,6 +36,8 @@ typedef struct {
     pthread_t           irq_tid;
     int                 irq_id;
     volatile uint64_t   irq_count;
+    uint64_t            polled;     /* completions found by the post-kick spin */
+    uint64_t            waited;     /* completions after sleeping (irq or 1 ms poll) */
     uint64_t            requests, bytes, errors;
     uint32_t            sessions_open;
 } vcrypto_dev_t;

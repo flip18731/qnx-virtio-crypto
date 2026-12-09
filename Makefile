@@ -14,7 +14,7 @@ OUT     := build/$(ARCH)
 DRV_SRC := driver/main.c driver/vcrypto_hw.c driver/virtio_pci.c
 DRV_HDR := driver/virtio.h driver/vcrypto_hw.h driver/log.h include/vcrypto.h
 
-all: $(OUT)/devc-vcrypto $(OUT)/vctest
+all: $(OUT)/devc-vcrypto $(OUT)/vctest $(OUT)/qcrypto-vcrypto.so $(OUT)/vcdemo
 
 $(OUT):
 	mkdir -p $@
@@ -24,6 +24,12 @@ $(OUT)/devc-vcrypto: $(DRV_SRC) $(DRV_HDR) | $(OUT)
 
 $(OUT)/vctest: tools/vctest.c include/vcrypto.h | $(OUT)
 	$(CC) $(CFLAGS) -o $@ tools/vctest.c -lcrypto
+
+$(OUT)/qcrypto-vcrypto.so: plugin/qcrypto_vcrypto.c include/vcrypto.h | $(OUT)
+	$(CC) $(CFLAGS) -shared -fPIC -o $@ plugin/qcrypto_vcrypto.c -Wl,--whole-archive -lqcrypto_pluginS -Wl,--no-whole-archive -lqcrypto
+
+$(OUT)/vcdemo: tools/vcdemo.c | $(OUT)
+	$(CC) $(CFLAGS) -o $@ tools/vcdemo.c -lqcrypto
 
 clean:
 	rm -rf build

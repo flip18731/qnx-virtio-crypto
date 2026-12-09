@@ -107,6 +107,7 @@ static int status_text(char *buf, size_t n)
         "bytes          : %llu\n"
         "errors         : %llu\n"
         "interrupts     : %llu\n"
+        "completions    : %llu by spin-poll, %llu after sleep\n"
         "uptime         : %ld s\n",
         PCI_BUS(g_dev.vp.bdf), PCI_DEV(g_dev.vp.bdf), PCI_FUNC(g_dev.vp.bdf), g_dev.vp.irq,
         (g_dev.cfg.status & 1u) ? "ready" : "NOT READY",
@@ -114,7 +115,8 @@ static int status_text(char *buf, size_t n)
         algos, g_dev.cfg.max_cipher_key_len, (unsigned long long)g_dev.cfg.max_size,
         g_dev.sessions_open, (unsigned long long)g_dev.requests,
         (unsigned long long)g_dev.bytes, (unsigned long long)g_dev.errors,
-        (unsigned long long)g_dev.irq_count, (long)(now.tv_sec - g_start.tv_sec));
+        (unsigned long long)g_dev.irq_count,
+        (unsigned long long)g_dev.polled, (unsigned long long)g_dev.waited, (long)(now.tv_sec - g_start.tv_sec));
     pthread_mutex_unlock(&g_dev.lock);
     return len;
 }

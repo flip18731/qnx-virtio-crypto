@@ -1,14 +1,22 @@
 #!/bin/bash
-# Developer loop on this host: build, deploy to the QEMU target, run a command there.
-#   scripts/dev.sh build | deploy | run "<cmd on target>" | all
+# Developer loop: build on the host, deploy to the QNX target, run a command there.
+#   scripts/dev.sh build | deploy | run "<cmd on target>" | all ["<cmd>"]
+# Configuration: see scripts/env.sh (QNX_SDP, QNX_SSH_*, TARGET_DIR).
 set -e
 cd "$(dirname "$0")/.."
-TOOLS=${QNX_TOOLS:-$(cd ../tournament/tools 2>/dev/null && pwd)}
-TDIR=${TARGET_DIR:-/tmp/vc}
+. scripts/env.sh
+# Cygwin-based SDP tools on Windows-on-ARM print harmless FAST_CWD warnings
 quiet() { /usr/bin/grep -v -e 'Cygwin WARNING' -e 'FAST_CWD' -e 'older Cygwin' -e 'cygwin.com' -e 'problem persists' -e '^[[:space:]]*$' || true; }
-build()  { source "$TOOLS/qnxenv.sh"; make 2>&1 | quiet; test -f build/x86_64/devc-vcrypto; }
-deploy() { "$TOOLS/qssh" "slay -f devc-vcrypto 2>/dev/null; mkdir -p $TDIR" 2>&1 | quiet; "$TOOLS/qscp" build/x86_64/* "$TDIR/" 2>&1 | quiet; }
-run()    { "$TOOLS/qssh" "cd $TDIR && $1" 2>&1 | quiet; }
+T=$TARGET_DIR
+build()  { make 2>&1 | quiet; test -f build/x86_64/devc-vcrypto; }
+deploy() {
+    # stop a running supervisor/driver first: a running binary can't be overwritten
+    qssh "[ -f $T/supervise.pid ] && kill \$(cat $T/supervise.pid) 2>/dev/null; slay -f devc-vcrypto >/dev/null 2>&1;
+          rm -f $T/supervise.pid $T/devc-vcrypto; mkdir -p $T" 2>&1 | quiet
+    qscp build/x86_64/* qcrypto.conf scripts/vcrypto-supervise.sh "root@$QNX_SSH_HOST:$T/" 2>&1 | quiet
+    qssh "chmod +x $T/devc-vcrypto $T/vctest $T/vcdemo $T/vcrypto-supervise.sh"
+}
+run()    { qssh "cd $T && export LD_LIBRARY_PATH=$T:\$LD_LIBRARY_PATH QCRYPTO_CONF=$T/qcrypto.conf && $1" 2>&1 | quiet; }
 case "$1" in
   build) build ;;
   deploy) deploy ;;

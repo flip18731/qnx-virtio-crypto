@@ -128,11 +128,23 @@ static int submit_and_wait(vcrypto_dev_t *dev, virtqueue_t *vq, const vq_seg_t *
     if (rc != EOK) return rc;
     vq_kick(vq);
 
+    /* Hybrid completion: most requests finish within microseconds of the
+       kick, so spin briefly before paying for a sleep/wakeup round trip.
+       Longer requests fall through to the interrupt (or 1 ms poll) path. */
+    for (unsigned spin = 0; spin < 20000; spin++) {
+        if (vq_poll_used(vq, NULL, NULL)) {
+            dev->polled++;
+            return EOK;
+        }
+        __builtin_ia32_pause();
+    }
+
     struct timespec deadline;
     clock_gettime(CLOCK_MONOTONIC, &deadline);
     deadline.tv_sec += 5;
     for (;;) {
         if (vq_poll_used(vq, NULL, NULL)) {
+            dev->waited++;
             return EOK;
         }
         /* Wait for the interrupt thread; short timeout doubles as a polling fallback */
@@ -143,7 +155,7 @@ static int submit_and_wait(vcrypto_dev_t *dev, virtqueue_t *vq, const vq_seg_t *
             log_err("device timeout on queue %u", vq->index);
             return ETIMEDOUT;
         }
-        ts.tv_nsec += 10 * 1000 * 1000;
+        ts.tv_nsec += 1000 * 1000;
         if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
         pthread_cond_timedwait(&dev->cond, &dev->lock, &ts);
     }

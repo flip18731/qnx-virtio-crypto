@@ -1,0 +1,87 @@
+
+=== 1. QNX 8.0 finds the virtio-crypto PCI device, driver attaches ===
+QNX qnxdev 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+B000:D05:F00 @ idx 7
+	vid/did: 1af4/1054
+		Red Hat, Inc., Virtio 1.0 crypto
+	class/subclass/reg: 00/ff/00
+     pid name                                                                             
+ 4567063 ./devc-vcrypto                                                                   
+devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+pci            : B0:D5:F0 (1af4:1054) irq 10
+device status  : ready
+services       : 0x7 (cipher)
+cipher algos   : aes-cbc 
+max key / req  : 64 bytes / 1048576 bytes
+sessions open  : 0
+requests       : 0
+bytes          : 0
+errors         : 0
+interrupts     : 0
+completions    : 0 by spin-poll, 0 after sleep
+uptime         : 2 s
+
+=== 2. Correctness: NIST SP 800-38A vectors + device == OpenSSL ===
+[SKIP] F.1.1 ECB-AES128  algorithm not offered by this device
+[PASS] F.2.1 CBC-AES128  encrypt ok, decrypt ok
+[PASS] F.2.5 CBC-AES256  encrypt ok, decrypt ok
+[SKIP] F.5.1 CTR-AES128  algorithm not offered by this device
+KAT: 0 failed
+[PASS] aes-256-cbc  25/25 random requests: device == OpenSSL, decrypt(encrypt(x)) == x
+[SKIP] aes-128-ctr  not offered by the device
+[SKIP] aes-256-ctr  not offered by the device
+cross-check: 0/75 requests failed
+
+=== 3. Unmodified qcrypto apps, routed by /etc/qcrypto.conf tags ===
+# qcrypto configuration for the demo (QCRYPTO_CONF=/tmp/vc/qcrypto.conf).
+# Requests tagged "hw" go to the virtio-crypto device; everything else to OpenSSL.
+vcrypto    tags=hw
+openssl-3  tags=*
+tag "hw" -> plugin vcrypto, tag "sw" -> plugin openssl-3
+[PASS] aes-128-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-128-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-128-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-192-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-192-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-192-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-256-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-256-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-256-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+
+=== 4. Driver crashes twice under load - the app never notices ===
+>>> slay -s SEGV devc-vcrypto
+>>> slay -s KILL devc-vcrypto
+round trip   10: ok (0 failed so far)
+round trip   20: ok (0 failed so far)
+round trip   30: ok (0 failed so far)
+round trip   40: ok (0 failed so far)
+round trip   50: ok (0 failed so far)
+round trip   60: ok (0 failed so far)
+Memory fault (core dumped) 
+vcrypto-supervise: devc-vcrypto exited (status 139), restart #1
+Killed 
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #2
+     pid name                                                                             
+ 4792343 ./devc-vcrypto                                                                   
+
+=== 5. Throughput: device vs software (QEMU TCG, read README) ===
+aes-128-cbc encrypt, 1 s per size. QEMU TCG guest: the device runs AES in the host,
+software runs emulated x86 AES-NI/SSE in the guest - see README for how to read this.
+    size    device MB/s   device req/s  software MB/s
+      64           0.33           5217           2.42
+    1024           5.58           5445          20.95
+    4096           9.13           2229          28.80
+   16384          24.34           1486          31.96
+   65536          29.62            452          34.79
+tag       chunk         MB/s
+hw         4096        12.12   (vcrypto)
+hw        65536        33.97   (vcrypto)
+sw         4096        33.43   (openssl-3)
+sw        65536        40.00   (openssl-3)
+sessions open  : 0
+requests       : 20454
+bytes          : 139330432
+errors         : 0
+interrupts     : 190
+completions    : 21089 by spin-poll, 1 after sleep
+uptime         : 22 s
