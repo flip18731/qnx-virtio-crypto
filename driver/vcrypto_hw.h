@@ -25,7 +25,16 @@ struct virtio_crypto_config {
     uint64_t max_size;
 };
 
+#define VCRYPTO_MAX_SESSIONS        256     /* device-wide (QEMU builtin backend: 256) */
+
 typedef struct {
+    /* tunables, set before vcrypto_hw_open() (0 = default) */
+    unsigned            spin;           /* post-kick spin iterations (0 = interrupt only) */
+    unsigned            timeout_ms;     /* device timeout (default 5000) */
+    int                 irq_prio;       /* interrupt thread priority (default 21) */
+    int                 use_mmio;       /* find the device on virtio-mmio instead of PCI */
+    virtio_mmio_window_t mmio;          /* where to look when use_mmio is set */
+
     virtio_pci_t        vp;
     virtqueue_t         dataq;          /* data queue 0 */
     virtqueue_t         ctrlq;          /* control queue (index = max_dataqueues) */
@@ -40,14 +49,25 @@ typedef struct {
     uint64_t            waited;     /* completions after sleeping (irq or 1 ms poll) */
     uint64_t            requests, bytes, errors;
     uint32_t            sessions_open;
+    uint64_t            sids[VCRYPTO_MAX_SESSIONS];  /* every open device session */
+    int                 irq_state;  /* 0 starting, 1 attached, -1 polling only */
+    int                 closing;
+    int                 inflight;   /* a request is waiting for the device */
+    volatile int        broken;     /* ring state unknown after a device timeout */
 } vcrypto_dev_t;
 
 int  vcrypto_hw_open(vcrypto_dev_t *dev, unsigned pci_index);
+/* Orderly shutdown: destroys every open device session, resets the device
+   and turns off bus mastering. Safe to call from any thread. */
 void vcrypto_hw_close(vcrypto_dev_t *dev);
+/* Destroy stale device sessions 0..max_id-1 left by a previous instance;
+   returns how many existed. Call once after open, before serving clients. */
+unsigned vcrypto_hw_reclaim(vcrypto_dev_t *dev, unsigned max_id);
 int  vcrypto_hw_create_session(vcrypto_dev_t *dev, uint32_t algo, uint32_t op,
                                const uint8_t *key, uint32_t keylen, uint64_t *sid);
 int  vcrypto_hw_destroy_session(vcrypto_dev_t *dev, uint64_t sid);
-/* Returns EOK and sets *vstatus to the virtio-crypto status of the operation */
+/* Returns EOK and sets *vstatus to the virtio-crypto status of the operation.
+   src and dst may be the same buffer (in-place). */
 int  vcrypto_hw_cipher(vcrypto_dev_t *dev, uint64_t sid, uint32_t op, uint32_t algo,
                        const uint8_t *iv, uint32_t ivlen, const uint8_t *src, uint8_t *dst,
                        uint32_t len, int *vstatus);

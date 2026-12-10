@@ -1,0 +1,96 @@
+#!/bin/bash
+# mkqnximage option: --vcrypto=[yes|no]
+#
+# Builds devc-vcrypto and qcrypto-vcrypto.so into a QNX 8.0 image and starts the
+# driver at boot, from post_startup.sh or as an SLM component (--slm=yes).
+#
+# Install: copy this file to <image dir>/local/opt_scripts/opt_vcrypto and set
+# VCRYPTO_BUILD to the directory with the built binaries, e.g.
+#   VCRYPTO_BUILD=~/qnx-virtio-crypto/build/x86_64 mkqnximage --type=qemu --arch=x86_64 --vcrypto=yes
+#
+# SPDX-License-Identifier: Apache-2.0
+
+function brief()
+{
+    echo "--vcrypto=[yes|no]"
+}
+
+function help()
+{
+    brief
+    cat <<EOF
+    If yes, the image contains the virtio-crypto driver devc-vcrypto and the
+    qcrypto plugin qcrypto-vcrypto.so, and starts the driver at boot
+    (as uid/gid 100, node /dev/vcrypto). Needs VCRYPTO_BUILD=<dir with the binaries>.
+    Programs tagged "hw" in /etc/qcrypto.conf use the device.
+
+    The default is no.
+EOF
+}
+
+function validate()
+{
+    if [ "$OPT_VCRYPTO" = no ]; then exit 0; fi
+    if [ "$OPT_VCRYPTO" != yes ]; then
+        echo "--vcrypto must be set to 'yes' or 'no'"; exit 1
+    fi
+    if [ ! -f "$VCRYPTO_BUILD/devc-vcrypto" ] || [ ! -f "$VCRYPTO_BUILD/qcrypto-vcrypto.so" ]; then
+        echo "--vcrypto=yes: set VCRYPTO_BUILD to the directory containing devc-vcrypto and qcrypto-vcrypto.so"
+        exit 1
+    fi
+    exit 0
+}
+
+function configure()
+{
+    rm -f output/option_files/*.opt_vcrypto
+    [ "$OPT_VCRYPTO" = yes ] || exit 0
+
+    local b="$VCRYPTO_BUILD"
+    if command -v cygpath >/dev/null 2>&1; then b=$(cygpath -m "$b"); fi
+
+    cat >output/option_files/system_files.opt_vcrypto <<EOF
+#############################################
+### virtio-crypto driver and qcrypto plugin
+#############################################
+[perms=0755] bin/devc-vcrypto=$b/devc-vcrypto
+[perms=0644] lib/dll/qcrypto-vcrypto.so=$b/qcrypto-vcrypto.so
+EOF
+
+    cat >output/option_files/data_files.opt_vcrypto <<EOF
+[uid=0 gid=0 perms=0644] var/etc/qcrypto.conf = {
+# programs tagged "hw" use the virtio-crypto device, everything else OpenSSL
+vcrypto    tags=hw
+openssl-3  tags=*
+}
+EOF
+
+    if [ "$OPT_SLM" = no ]; then
+        cat >output/option_files/post_start.opt_vcrypto <<EOF
+
+echo "---> Starting devc-vcrypto"
+devc-vcrypto -U 100:100
+waitfor /dev/vcrypto 5
+EOF
+    else
+        cat >output/option_files/slm.opt_vcrypto <<EOF
+  <SLM:component name="devc-vcrypto">
+    <SLM:depend>root-fs</SLM:depend>
+    <SLM:command>devc-vcrypto</SLM:command>
+    <SLM:args>-d -U 100:100</SLM:args>
+    <SLM:waitfor wait="pathname" polltime="50:5000">/dev/vcrypto</SLM:waitfor>
+    <SLM:repair backoff="1">restart</SLM:repair>
+    <SLM:stop stop="signal" timeout="3000">SIGTERM</SLM:stop>
+  </SLM:component>
+EOF
+    fi
+    exit 0
+}
+
+case "$1" in
+    brief)     brief;;
+    help)      help;;
+    validate)  validate;;
+    configure) configure;;
+    default)   echo no;;
+esac

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64">
+  <title>vcrypto</title>
+  <rect width="64" height="64" rx="14" fill="#0B0F14"/>
+  <path fill="#E9EEF3" d="M10,18H20L32,42L44,18H54L37,52H27Z"/>
+  <rect fill="#3D7BFF" x="27" y="13" width="10" height="10"/>
+</svg>

@@ -1,0 +1,2 @@
+# local/snippets/ifs_start.custom for the vcrypto-qnx AArch64 image (see docs/AARCH64.md)
+    ksh /proc/boot/vcrypto-ramdisk.sh &

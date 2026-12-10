@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64">
+<title>vcrypto mark</title>
+<defs><mask id="vc-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+<rect width="64" height="64" rx="12" fill="#fff"/>
+<path d="M47,27V47H17V17H37" fill="none" stroke="#000" stroke-width="5.2" stroke-linecap="butt" stroke-linejoin="miter"/>
+</mask></defs>
+<rect width="64" height="64" rx="12" fill="#1BA39C" mask="url(#vc-cut)"/>
+</svg>

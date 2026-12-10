@@ -1,9 +1,10 @@
 /*
- * devc-vcrypto - QNX 8.0 driver for the virtio-crypto PCI device.
+ * devc-vcrypto - QNX 8.0 driver for the virtio-crypto device (PCI or virtio-mmio).
  *
  * A user-space resource manager that owns the device and publishes
  * /dev/vcrypto. Clients use devctl() (see include/vcrypto.h):
  *   DCMD_VCRYPTO_INFO, DCMD_VCRYPTO_SESSION_CREATE / _DESTROY, DCMD_VCRYPTO_CIPHER
+ * and, for a monitor such as vcguard, DCMD_VCRYPTO_CLIENTS / _CLIENT_LIMIT.
  * `cat /dev/vcrypto` prints a human-readable status page.
  *
  * Sessions belong to the open file descriptor (OCB): when a client closes the
@@ -14,6 +15,9 @@
  */
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,7 +31,8 @@
 #include "vcrypto_hw.h"
 #include "log.h"
 
-#define MAX_SESSIONS_PER_OCB 64
+#define MAX_SESSIONS_PER_OCB  64
+#define MAX_SESSIONS_PER_PROC 64     /* across all fds: one client can't take the whole device */
 
 slog2_buffer_t g_slog;
 int g_verbose;
@@ -35,18 +40,224 @@ int g_verbose;
 static vcrypto_dev_t g_dev;
 static struct timespec g_start;
 
+/*
+ * Per-client telemetry (see vcrypto_client_stats_t): one slot per client
+ * process, cumulative counters only. A slot is reused for another process only
+ * when its own process has no descriptor open; limited slots are reused last.
+ * If every slot is in use the client is still served, just not tracked.
+ */
+typedef struct {
+    vcrypto_client_stats_t s;
+    uint64_t        last_use;
+    double          tokens;         /* rate limit: token bucket */
+    uint64_t        refill_ns;
+} client_t;
+static client_t g_cli[VCRYPTO_MAX_CLIENTS];
+/* clients that find no free slot share this one: they are not invisible, and
+   one quota and one rate limit cover all of them */
+#define OVERFLOW_SESSIONS 4
+static client_t g_over = { .s = { .pid = -1, .flags = VCRYPTO_CLIENT_OVERFLOW, .session_limit = OVERFLOW_SESSIONS } };
+static uint32_t g_cli_seq, g_untracked;
+static uint64_t g_tick;
+static uid_t    g_monitor_uid;       /* -G: besides root, this uid may read telemetry and set limits */
+static int      g_monitor_set;
+/* -F: fail-safe. Once a monitor has polled, a monitor that stops polling for
+   MONITOR_GRACE_S makes the driver more conservative, never less. */
+#define MONITOR_GRACE_S 5
+static unsigned g_failsafe;
+static int      g_monitor_seen, g_monitor_lost;
+static struct timespec g_monitor_last;
+
 typedef struct {
     iofunc_ocb_t    hdr;            /* must be first */
+    pid_t           pid;            /* process that opened it (for the per-process quota) */
+    client_t       *cli;            /* its telemetry slot (or the overflow slot) */
+    void           *next, *prev;    /* all open OCBs, for revoking sessions */
     unsigned        nsess;
     uint64_t        sid[MAX_SESSIONS_PER_OCB];
     uint32_t        algo[MAX_SESSIONS_PER_OCB];
     uint32_t        op[MAX_SESSIONS_PER_OCB];      /* direction fixed at creation */
 } vc_ocb_t;
 
+/* sessions held per process; at most VCRYPTO_MAX_SESSIONS processes hold any */
+static struct { pid_t pid; unsigned n; } g_quota[VCRYPTO_MAX_SESSIONS];
+
+static unsigned *quota(pid_t pid, int create)
+{
+    int freeslot = -1;
+    for (int i = 0; i < VCRYPTO_MAX_SESSIONS; i++) {
+        if (g_quota[i].n && g_quota[i].pid == pid) return &g_quota[i].n;
+        if (!g_quota[i].n && freeslot < 0) freeslot = i;
+    }
+    if (!create || freeslot < 0) return NULL;
+    g_quota[freeslot].pid = pid;
+    return &g_quota[freeslot].n;
+}
+
+static void quota_put(pid_t pid, unsigned n)
+{
+    unsigned *q = quota(pid, 0);
+    if (q) *q = (*q > n) ? *q - n : 0;
+}
+
+static client_t *client_find(pid_t pid)
+{
+    if (pid == -1) return &g_over;
+    for (unsigned i = 0; i < VCRYPTO_MAX_CLIENTS; i++) {
+        if (g_cli[i].s.pid == pid && pid != 0) return &g_cli[i];
+    }
+    return NULL;
+}
+
+static client_t *client_get(pid_t pid)
+{
+    client_t *c = client_find(pid), *best = NULL;
+    if (c) return c;
+    for (unsigned i = 0; i < VCRYPTO_MAX_CLIENTS; i++) {
+        client_t *x = &g_cli[i];
+        if (x->s.pid == 0) { best = x; break; }
+        if (x->s.open_fds) continue;
+        /* least recently used, and a slot that carries a limit only as a last resort */
+        if (best == NULL ||
+            (best->s.flags & VCRYPTO_CLIENT_LIMITED) > (x->s.flags & VCRYPTO_CLIENT_LIMITED) ||
+            ((best->s.flags & VCRYPTO_CLIENT_LIMITED) == (x->s.flags & VCRYPTO_CLIENT_LIMITED) &&
+             x->last_use < best->last_use)) {
+            best = x;
+        }
+    }
+    if (best == NULL) return NULL;
+    memset(best, 0, sizeof(*best));
+    best->s.pid = pid;
+    best->s.seq = ++g_cli_seq;
+    best->s.session_limit = MAX_SESSIONS_PER_PROC;
+    return best;
+}
+
+static uint64_t now_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
+
+/* token bucket, one second of burst; refuses (and counts) a request over the rate */
+static int rate_ok(client_t *c)
+{
+    if (c == NULL || c->s.rate_limit == 0) return 1;
+    uint64_t now = now_ns();
+    double rate = c->s.rate_limit;
+    c->tokens += (double)(now - c->refill_ns) * rate / 1e9;
+    if (c->tokens > rate) c->tokens = rate;
+    c->refill_ns = now;
+    if (c->tokens >= 1.0) { c->tokens -= 1.0; return 1; }
+    c->s.throttled++;
+    c->s.quota_hits++;
+    return 0;
+}
+
+/* the session quota in force for a client right now */
+static unsigned session_limit(const client_t *c)
+{
+    unsigned lim = c ? c->s.session_limit : MAX_SESSIONS_PER_PROC;
+    if (g_failsafe && g_monitor_seen) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        int lost = now.tv_sec - g_monitor_last.tv_sec > MONITOR_GRACE_S;
+        if (lost != g_monitor_lost) {
+            g_monitor_lost = lost;
+            if (lost) log_info("monitor silent for %d s: fail-safe quota %u in force", MONITOR_GRACE_S, g_failsafe);
+            else log_info("monitor back: fail-safe quota lifted");
+        }
+        if (lost && lim > g_failsafe) lim = g_failsafe;
+    }
+    return lim;
+}
+
+static vc_ocb_t *g_ocbs;            /* list of open OCBs */
+
+static void ocb_drop_session(vc_ocb_t *ocb, unsigned i)
+{
+    ocb->nsess--;
+    quota_put(ocb->pid, 1);
+    ocb->sid[i] = ocb->sid[ocb->nsess];
+    ocb->algo[i] = ocb->algo[ocb->nsess];
+    ocb->op[i] = ocb->op[ocb->nsess];
+}
+
+/* take sessions away from pid until it holds at most keep */
+static unsigned revoke(pid_t pid, unsigned keep)
+{
+    unsigned n = 0, *q = quota(pid, 0);
+    for (vc_ocb_t *o = g_ocbs; o && q && *q > keep; o = o->next) {
+        if (o->pid != pid) continue;
+        while (o->nsess && *q > keep) {
+            int rc = vcrypto_hw_destroy_session(&g_dev, o->sid[0]);
+            if (rc != EOK && rc != ENOENT) return n;    /* device trouble: stop here */
+            ocb_drop_session(o, 0);
+            n++;
+        }
+    }
+    return n;
+}
+
+/* every message: count it, and note the priority and thread it came from (O(1)) */
+static void note_msg(client_t *c, const resmgr_context_t *ctp)
+{
+    int prio = ctp->info.priority, tid = ctp->info.tid;
+    c->s.msgs++;
+    c->s.prio_sum += (uint64_t)(prio > 0 ? prio : 0);
+    if ((uint32_t)prio > c->s.prio_max) c->s.prio_max = (uint32_t)prio;
+    if (prio > VCRYPTO_HI_PRIO) c->s.hi_msgs++;
+    c->s.tidmask |= 1ull << ((unsigned)tid & 63u);
+    if (c->s.tids[0] != tid && c->s.tids[1] != tid && c->s.tids[2] != tid && c->s.tids[3] != tid) {
+        memmove(&c->s.tids[1], &c->s.tids[0], 3 * sizeof(c->s.tids[0]));
+        c->s.tids[0] = tid;
+    }
+}
+
+/* set by the request handler when an EAGAIN was the device's doing (all
+   device sessions taken by others), so that it is not held against the client */
+static int g_starved;
+
+static void client_error(client_t *c, int rc)
+{
+    int starved = g_starved;
+    g_starved = 0;
+    if (c == NULL) return;
+    if (rc == EAGAIN && starved) c->s.starved++;
+    else if (rc == EAGAIN) c->s.quota_hits++;
+    else if (rc == EINVAL || rc == ENOENT || rc == EBADF || rc == ENOSYS || rc == EMSGSIZE ||
+             rc == EPERM || rc == ESRCH) c->s.rejected++;
+    else c->s.failed++;
+}
+
+/* root, or the monitor uid given with -G */
+static int monitor_ok(resmgr_context_t *ctp)
+{
+    struct _client_info ci;
+    if (ConnectClientInfo(ctp->info.scoid, &ci, 0) == -1) return 0;
+    return ci.cred.euid == 0 || (g_monitor_set && ci.cred.euid == g_monitor_uid);
+}
+
 static IOFUNC_OCB_T *ocb_calloc(resmgr_context_t *ctp, IOFUNC_ATTR_T *attr)
 {
-    (void)ctp; (void)attr;
-    return calloc(1, sizeof(vc_ocb_t));
+    (void)attr;
+    vc_ocb_t *ocb = calloc(1, sizeof(vc_ocb_t));
+    if (ocb == NULL) return NULL;
+    ocb->pid = ctp->info.pid;
+    ocb->cli = client_get(ocb->pid);
+    if (ocb->cli == NULL) {
+        ocb->cli = &g_over;
+        g_untracked++;
+    }
+    ocb->cli->s.open_fds++;
+    ocb->cli->s.opens++;
+    ocb->cli->s.flags |= VCRYPTO_CLIENT_OPEN;
+    ocb->cli->last_use = ++g_tick;
+    ocb->next = g_ocbs;
+    if (g_ocbs) g_ocbs->prev = ocb;
+    g_ocbs = ocb;
+    return (IOFUNC_OCB_T *)ocb;
 }
 
 static void ocb_free(IOFUNC_OCB_T *o)
@@ -55,6 +266,12 @@ static void ocb_free(IOFUNC_OCB_T *o)
     for (unsigned i = 0; i < ocb->nsess; i++) {
         vcrypto_hw_destroy_session(&g_dev, ocb->sid[i]);
     }
+    quota_put(ocb->pid, ocb->nsess);
+    ocb->cli->s.abandoned += ocb->nsess;
+    if (--ocb->cli->s.open_fds == 0) ocb->cli->s.flags &= ~VCRYPTO_CLIENT_OPEN;
+    if (ocb->prev) ((vc_ocb_t *)ocb->prev)->next = ocb->next;
+    else g_ocbs = ocb->next;
+    if (ocb->next) ((vc_ocb_t *)ocb->next)->prev = ocb->prev;
     if (ocb->nsess) {
         log_info("client closed: destroyed %u session(s)", ocb->nsess);
     }
@@ -90,14 +307,25 @@ static void algo_names(uint32_t mask, char *buf, size_t n)
 
 static int status_text(char *buf, size_t n)
 {
-    char algos[160];
+    char algos[160], where[64];
+    if (g_dev.vp.mmio)
+        snprintf(where, sizeof(where), "virtio-mmio    : 0x%llx", (unsigned long long)g_dev.vp.mmio_pa);
+    else
+        snprintf(where, sizeof(where), "pci            : B%u:D%u:F%u (1af4:1054)",
+                 PCI_BUS(g_dev.vp.bdf), PCI_DEV(g_dev.vp.bdf), PCI_FUNC(g_dev.vp.bdf));
     algo_names(g_dev.cfg.cipher_algo_l, algos, sizeof(algos));
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
+    unsigned ntracked = 0, nlimited = 0;
+    for (unsigned i = 0; i < VCRYPTO_MAX_CLIENTS; i++) {
+        if (g_cli[i].s.pid == 0) continue;
+        ntracked++;
+        if (g_cli[i].s.flags & VCRYPTO_CLIENT_LIMITED) nlimited++;
+    }
     pthread_mutex_lock(&g_dev.lock);
     int len = snprintf(buf, n,
         "devc-vcrypto: virtio-crypto driver for QNX OS 8.0\n"
-        "pci            : B%u:D%u:F%u (1af4:1054) irq %d\n"
+        "%s irq %d\n"
         "device status  : %s\n"
         "services       : 0x%x%s\n"
         "cipher algos   : %s\n"
@@ -108,15 +336,19 @@ static int status_text(char *buf, size_t n)
         "errors         : %llu\n"
         "interrupts     : %llu\n"
         "completions    : %llu by spin-poll, %llu after sleep\n"
+        "clients        : %u tracked, %u limited by a monitor, %u untracked opens\n"
+        "monitor        : %s\n"
         "uptime         : %ld s\n",
-        PCI_BUS(g_dev.vp.bdf), PCI_DEV(g_dev.vp.bdf), PCI_FUNC(g_dev.vp.bdf), g_dev.vp.irq,
+        where, g_dev.vp.irq,
         (g_dev.cfg.status & 1u) ? "ready" : "NOT READY",
         g_dev.cfg.crypto_services, (g_dev.cfg.crypto_services & 1u) ? " (cipher)" : "",
         algos, g_dev.cfg.max_cipher_key_len, (unsigned long long)g_dev.cfg.max_size,
         g_dev.sessions_open, (unsigned long long)g_dev.requests,
         (unsigned long long)g_dev.bytes, (unsigned long long)g_dev.errors,
         (unsigned long long)g_dev.irq_count,
-        (unsigned long long)g_dev.polled, (unsigned long long)g_dev.waited, (long)(now.tv_sec - g_start.tv_sec));
+        (unsigned long long)g_dev.polled, (unsigned long long)g_dev.waited, ntracked, nlimited, g_untracked,
+        !g_monitor_seen ? "none" : (g_monitor_lost ? "LOST (fail-safe quota in force)" : "polling"),
+        (long)(now.tv_sec - g_start.tv_sec));
     pthread_mutex_unlock(&g_dev.lock);
     return len;
 }
@@ -124,38 +356,51 @@ static int status_text(char *buf, size_t n)
 static int io_read(resmgr_context_t *ctp, io_read_t *msg, RESMGR_OCB_T *o)
 {
     iofunc_ocb_t *ocb = (iofunc_ocb_t *)o;
+    client_t *cli = ((vc_ocb_t *)o)->cli;
+    note_msg(cli, ctp);
+    if (!rate_ok(cli)) return EAGAIN;
     int rc = iofunc_read_verify(ctp, msg, ocb, NULL);
     if (rc != EOK) return rc;
-    if ((msg->i.xtype & _IO_XTYPE_MASK) != _IO_XTYPE_NONE) return ENOSYS;
+    off_t off;
+    switch (msg->i.xtype & _IO_XTYPE_MASK) {
+    case _IO_XTYPE_NONE:   off = ocb->offset; break;
+    case _IO_XTYPE_OFFSET: off = (off_t)((struct _xtype_offset *)(&msg->i + 1))->offset; break;   /* pread() */
+    default:               return ENOSYS;
+    }
 
-    char buf[1024];
+    /* static, not on the stack: the resmgr layer sends the reply from
+       ctp->iov after this function has returned (dispatch is single-threaded) */
+    static char buf[1280];
     int len = status_text(buf, sizeof(buf));
-    off_t off = ocb->offset;
+    if (len < 0) len = 0;
+    if (len >= (int)sizeof(buf)) len = (int)sizeof(buf) - 1;     /* truncated */
     size_t nbytes = 0;
-    if (off < len) {
+    if (off >= 0 && off < len) {
         nbytes = (size_t)(len - off);
         if (nbytes > (size_t)msg->i.nbytes) nbytes = msg->i.nbytes;
-        ocb->offset += (off_t)nbytes;
     }
+    if ((msg->i.xtype & _IO_XTYPE_MASK) == _IO_XTYPE_NONE) ocb->offset += (off_t)nbytes;
     _IO_SET_READ_NBYTES(ctp, nbytes);
-    SETIOV(ctp->iov, buf + off, nbytes);
+    SETIOV(ctp->iov, buf + (nbytes ? off : 0), nbytes);
     return _RESMGR_NPARTS(nbytes ? 1 : 0);
 }
 
-static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
+static int io_write(resmgr_context_t *ctp, io_write_t *msg, RESMGR_OCB_T *o)
 {
-    vc_ocb_t *ocb = (vc_ocb_t *)o;
-    int rc = iofunc_devctl_default(ctp, msg, &ocb->hdr);
-    if (rc != _RESMGR_DEFAULT) return rc;
+    (void)ctp; (void)msg; (void)o;
+    return ENOSYS;          /* the device is driven with devctl() only */
+}
 
-    void *data = _DEVCTL_DATA(msg->i);
-    size_t inlen = msg->i.nbytes;
-    /* data sent to us must have arrived completely in the receive buffer (msg_max_size) */
-    if ((get_device_direction(msg->i.dcmd) & DEVDIR_TO) &&
-        sizeof(msg->i) + inlen > (size_t)ctp->info.msglen) {
-        return EMSGSIZE;
-    }
+/* AES: 16/24/32-byte keys (XTS: two keys); the device's own checks come later */
+static int key_ok(uint32_t algo, uint32_t keylen)
+{
+    if (algo == VCRYPTO_CIPHER_AES_XTS) return keylen == 32 || keylen == 64;
+    return keylen == 16 || keylen == 24 || keylen == 32;
+}
 
+static int devctl_handler(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb, void *data, size_t inlen)
+{
+    int rc;
     switch (msg->i.dcmd) {
     case DCMD_VCRYPTO_INFO: {
         vcrypto_info_t inf = {0};
@@ -181,16 +426,23 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
     case DCMD_VCRYPTO_SESSION_CREATE: {
         if (inlen < sizeof(vcrypto_session_t)) return EINVAL;
         if (ocb->nsess >= MAX_SESSIONS_PER_OCB) return EAGAIN;
+        unsigned *q = quota(ocb->pid, 1);
+        unsigned limit = session_limit(ocb->cli);
+        if (q == NULL || *q >= limit) return EAGAIN;
         vcrypto_session_t s;
         memcpy(&s, data, sizeof(s));
-        rc = vcrypto_hw_create_session(&g_dev, s.algo, s.op, s.key, s.keylen, &s.session_id);
-        memset(s.key, 0, sizeof(s.key));
         memset(data, 0, sizeof(s));
+        if (!key_ok(s.algo, s.keylen)) rc = EINVAL;
+        else rc = vcrypto_hw_create_session(&g_dev, s.algo, s.op, s.key, s.keylen, &s.session_id);
+        memset(s.key, 0, sizeof(s.key));
+        if (rc == EAGAIN) g_starved = 1;           /* this client is within its quota; the device is full */
         if (rc != EOK) return rc;
         ocb->sid[ocb->nsess] = s.session_id;
         ocb->algo[ocb->nsess] = s.algo;
         ocb->op[ocb->nsess] = s.op;
         ocb->nsess++;
+        (*q)++;
+        ocb->cli->s.creates++;
         memset(&msg->o, 0, sizeof(msg->o));
         msg->o.nbytes = sizeof(s);
         memcpy(_DEVCTL_DATA(msg->o), &s, sizeof(s));
@@ -203,11 +455,9 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
         int i = find_session(ocb, sid);
         if (i < 0) return ENOENT;   /* a client can only destroy its own sessions */
         rc = vcrypto_hw_destroy_session(&g_dev, sid);
-        ocb->nsess--;
-        ocb->sid[i] = ocb->sid[ocb->nsess];
-        ocb->algo[i] = ocb->algo[ocb->nsess];
-        ocb->op[i] = ocb->op[ocb->nsess];
-        if (rc != EOK) return rc;
+        if (rc != EOK && rc != ENOENT) return rc;   /* keep it: ocb_free retries */
+        ocb_drop_session(ocb, (unsigned)i);
+        ocb->cli->s.destroys++;
         memset(&msg->o, 0, sizeof(msg->o));
         return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o));
     }
@@ -220,59 +470,274 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
         }
         int i = find_session(ocb, h->session_id);
         if (i < 0) return ENOENT;
+        /* the IV must be explicit: an empty IV would make the device continue
+           from the session's internal chaining state */
+        uint32_t algo = ocb->algo[i];
+        if (h->ivlen != (algo == VCRYPTO_CIPHER_AES_ECB ? 0u : 16u)) return EINVAL;
+        if ((algo == VCRYPTO_CIPHER_AES_ECB || algo == VCRYPTO_CIPHER_AES_CBC) && (h->len % 16u) != 0) {
+            return EINVAL;
+        }
         const uint8_t *iv = (const uint8_t *)(h + 1);
-        const uint8_t *src = iv + h->ivlen;
-        static uint8_t out[VCRYPTO_MAX_DATA];       /* single-threaded dispatch */
+        uint8_t *payload = (uint8_t *)iv + h->ivlen;
         int vstatus = -1;
-        rc = vcrypto_hw_cipher(&g_dev, h->session_id, ocb->op[i], ocb->algo[i], iv, h->ivlen, src, out, h->len, &vstatus);
+        /* the result overwrites the input in the receive buffer and the reply is
+           gathered from there: no intermediate output buffer, one copy less */
+        rc = vcrypto_hw_cipher(&g_dev, h->session_id, ocb->op[i], algo, iv, h->ivlen,
+                               payload, payload, h->len, &vstatus);
         if (rc != EOK) return rc;
         h->status = vstatus;
         uint32_t outlen = (vstatus == 0) ? h->len : 0;
+        if (vstatus == 0) { ocb->cli->s.ciphers++; ocb->cli->s.bytes += h->len; }
+        else ocb->cli->s.failed++;
         memset(&msg->o, 0, sizeof(msg->o));
         msg->o.nbytes = (uint32_t)(sizeof(*h) + outlen);
         SETIOV(&ctp->iov[0], &msg->o, sizeof(msg->o));
         SETIOV(&ctp->iov[1], h, sizeof(*h));
-        SETIOV(&ctp->iov[2], out, outlen);
+        SETIOV(&ctp->iov[2], payload, outlen);
         MsgReplyv(ctp->rcvid, EOK, ctp->iov, 3);
-        memset(out, 0, outlen);
+        memset(data, 0, inlen);                     /* don't keep plaintext or IV around */
         return _RESMGR_NOREPLY;
+    }
+    case DCMD_VCRYPTO_CLIENTS: {
+        if (!monitor_ok(ctp)) return EPERM;
+        static vcrypto_clients_t out;       /* ~3.6 KiB: not on the stack */
+        memset(&out, 0, sizeof(out));
+        clock_gettime(CLOCK_MONOTONIC, &g_monitor_last);
+        g_monitor_seen = 1;
+        (void)session_limit(NULL);              /* leaves fail-safe at once, and logs it */
+        for (unsigned k = 0; k <= VCRYPTO_MAX_CLIENTS; k++) {
+            client_t *x = (k < VCRYPTO_MAX_CLIENTS) ? &g_cli[k] : &g_over;
+            if (x->s.pid == 0 || (x == &g_over && x->s.opens == 0)) continue;
+            vcrypto_client_stats_t *e = &out.c[out.count++];
+            *e = x->s;
+            unsigned *q = (x == &g_over) ? NULL : quota(e->pid, 0);
+            e->sessions = q ? *q : 0;
+        }
+        out.untracked = g_untracked;
+        out.monitor_lost = (uint32_t)g_monitor_lost;
+        size_t n = sizeof(out);
+        memset(&msg->o, 0, sizeof(msg->o));
+        msg->o.nbytes = (uint32_t)n;
+        memcpy(_DEVCTL_DATA(msg->o), &out, n);
+        return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + n);
+    }
+    case DCMD_VCRYPTO_CLIENT_LIMIT: {
+        if (!monitor_ok(ctp)) return EPERM;
+        if (inlen < sizeof(vcrypto_client_limit_t)) return EINVAL;
+        vcrypto_client_limit_t l;
+        memcpy(&l, data, sizeof(l));
+        client_t *c = client_find(l.pid);
+        if (c == NULL) return ESRCH;
+        /* tighten only, never relax; 0 = leave that limit alone */
+        if (l.max_sessions) {
+            uint32_t m = l.max_sessions < VCRYPTO_LIMIT_FLOOR ? VCRYPTO_LIMIT_FLOOR : l.max_sessions;
+            if (m < c->s.session_limit) {
+                c->s.session_limit = m;
+                c->s.flags |= VCRYPTO_CLIENT_LIMITED;
+                unsigned n = (c == &g_over) ? 0 : revoke(l.pid, m);
+                c->s.revoked += n;
+                log_info("monitor limited pid %d to %u session(s), revoked %u", (int)l.pid, (unsigned)m, n);
+            }
+        }
+        if (l.max_rate) {
+            uint32_t r = l.max_rate < VCRYPTO_RATE_FLOOR ? VCRYPTO_RATE_FLOOR : l.max_rate;
+            if (c->s.rate_limit == 0 || r < c->s.rate_limit) {
+                c->s.rate_limit = r;
+                c->tokens = r;
+                c->refill_ns = now_ns();
+                c->s.flags |= VCRYPTO_CLIENT_LIMITED;
+                log_info("monitor limited pid %d to %u request(s)/s", (int)l.pid, (unsigned)r);
+            }
+        }
+        memset(&msg->o, 0, sizeof(msg->o));
+        return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o));
     }
     default:
         return ENOSYS;
     }
 }
 
+static int devctl_checked(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb)
+{
+    int dcmd = (int)msg->i.dcmd;
+    if (dcmd != DCMD_VCRYPTO_INFO && dcmd != DCMD_VCRYPTO_SESSION_CREATE &&
+        dcmd != DCMD_VCRYPTO_SESSION_DESTROY && dcmd != DCMD_VCRYPTO_CIPHER &&
+        dcmd != DCMD_VCRYPTO_CLIENTS && dcmd != DCMD_VCRYPTO_CLIENT_LIMIT) {
+        return ENOSYS;
+    }
+    /* Our requests are never part of a combine message: the devctl must start
+       at the beginning of the receive buffer, so the bounds below and the
+       in-place reply both stay inside it. */
+    if (ctp->offset != 0) return EINVAL;
+    /* anything that uses the device or changes state needs a descriptor opened for writing */
+    if (dcmd != DCMD_VCRYPTO_INFO && dcmd != DCMD_VCRYPTO_CLIENTS && !(ocb->hdr.ioflag & _IO_FLAG_WR)) return EBADF;
+
+    void *data = _DEVCTL_DATA(msg->i);
+    size_t inlen = msg->i.nbytes;
+    /* data sent to us must have arrived completely in the receive buffer (msg_max_size) */
+    if ((get_device_direction(msg->i.dcmd) & DEVDIR_TO) &&
+        sizeof(msg->i) + inlen > (size_t)ctp->info.msglen) {
+        return EMSGSIZE;
+    }
+    int rc = devctl_handler(ctp, msg, ocb, data, inlen);
+    if (rc > 0 && (dcmd == DCMD_VCRYPTO_SESSION_CREATE || dcmd == DCMD_VCRYPTO_CIPHER)) {
+        memset(data, 0, inlen);                     /* error: scrub key / plaintext */
+    }
+    return rc;
+}
+
+/* a rate-limited client cannot flood open() either */
+static int io_open(resmgr_context_t *ctp, io_open_t *msg, RESMGR_HANDLE_T *handle, void *extra)
+{
+    client_t *c = client_find(ctp->info.pid);
+    if (c && c->s.rate_limit) {
+        note_msg(c, ctp);
+        if (!rate_ok(c)) return EAGAIN;
+    }
+    return iofunc_open_default(ctp, msg, handle, extra);
+}
+
+static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
+{
+    vc_ocb_t *ocb = (vc_ocb_t *)o;
+    note_msg(ocb->cli, ctp);
+    ocb->cli->last_use = ++g_tick;
+    if (!rate_ok(ocb->cli)) return EAGAIN;
+    int rc = iofunc_devctl_default(ctp, msg, &ocb->hdr);
+    if (rc != _RESMGR_DEFAULT) return rc;
+    rc = devctl_checked(ctp, msg, ocb);
+    if (rc > 0) client_error(ocb->cli, rc);
+    return rc;
+}
+
+/* SIGTERM/SIGINT/SIGHUP: give every device session back and reset the device
+   before exiting, instead of leaving them to the next instance. */
+static void *signal_thread(void *arg)
+{
+    sigset_t *set = arg;
+    int sig = 0;
+    while (sigwait(set, &sig) != 0) {}
+    log_info("signal %d: shutting down", sig);
+    vcrypto_hw_close(&g_dev);
+    _exit(EXIT_SUCCESS);
+    return NULL;
+}
+
+/*
+ * Least privilege: after initialisation the driver needs only port I/O
+ * (x86 PCI config / IO privilege) and interrupt handling. Everything else -
+ * spawning, mapping physical memory, changing ids, ... - is denied and
+ * locked, and with -U the process also stops running as root.
+ */
+static int drop_privileges(int set_ids, uid_t uid, gid_t gid)
+{
+    const unsigned keep = PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK;
+    const unsigned deny = PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK;
+    int rc = procmgr_ability(0,
+                             keep | PROCMGR_AID_IO,
+                             keep | PROCMGR_AID_INTERRUPT,
+                             PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_SETUID,
+                             PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_SETGID,
+                             deny | PROCMGR_AID_EOL);
+    if (rc != EOK) return rc;
+    if (set_ids && (setgid(gid) == -1 || setuid(uid) == -1)) return errno;
+    return procmgr_ability(0, deny | PROCMGR_AID_SETUID, deny | PROCMGR_AID_SETGID, PROCMGR_AID_EOL);
+}
+
+/* -M qemu-virt | base,slots,stride,irq0 */
+static int parse_mmio(const char *arg, virtio_mmio_window_t *w)
+{
+    const virtio_mmio_window_t qemu = VIRTIO_MMIO_QEMU_VIRT;
+    if (strcmp(arg, "qemu-virt") == 0) {
+        *w = qemu;
+        return EOK;
+    }
+    char *e;
+    w->base = strtoull(arg, &e, 0);
+    if (*e != ',') return EINVAL;
+    w->count = (unsigned)strtoul(e + 1, &e, 0);
+    if (*e != ',') return EINVAL;
+    w->stride = (uint32_t)strtoul(e + 1, &e, 0);
+    if (*e != ',') return EINVAL;
+    w->irq0 = (int)strtol(e + 1, &e, 0);
+    if (*e != '\0' || w->count == 0 || w->count > 256 || w->stride < 0x100) return EINVAL;
+    return EOK;
+}
+
 static void usage(const char *p)
 {
-    fprintf(stderr, "usage: %s [-v] [-d] [-i pci_index] [-p path]\n"
+    fprintf(stderr, "usage: %s [-v] [-d] [-i index] [-M mmio] [-p path] [-U uid[:gid]] [-G uid] [-F n] [-m mode]\n"
+                    "          [-s spins] [-t timeout_ms] [-P irq_prio]\n"
                     "  -v  verbose (log to stderr as well as slog2)\n"
                     "  -d  stay in the foreground (don't daemonize)\n"
                     "  -i  index of the virtio-crypto device to use (default 0)\n"
-                    "  -p  path to register (default " VCRYPTO_PATH ")\n", p);
+                    "  -M  use the virtio-mmio transport instead of PCI: \"qemu-virt\" or\n"
+                    "      base,slots,stride,irq0 (e.g. 0x0a000000,32,0x200,48; irq0 -1 = poll)\n"
+                    "  -p  path to register (default " VCRYPTO_PATH ")\n"
+                    "  -U  run as uid:gid after initialisation; the node is owned by them\n"
+                    "  -G  uid of a monitor (e.g. vcguard) allowed to read client telemetry and\n"
+                    "      lower session quotas (root always is)\n"
+                    "  -F  fail-safe: if a monitor that was polling stops for 5 s, new sessions\n"
+                    "      are limited to this many per process until it is back (default off)\n"
+                    "  -m  permissions of the node (octal, default 0660)\n"
+                    "  -s  completion spin budget after a kick (default 0 = interrupt only)\n"
+                    "  -t  device timeout in ms; the driver exits after one (default 5000)\n"
+                    "  -P  priority of the interrupt thread (default 21)\n", p);
 }
 
 int main(int argc, char *argv[])
 {
-    int opt, foreground = 0;
+    int opt, foreground = 0, set_ids = 0;
     unsigned idx = 0;
+    uid_t uid = 0;
+    gid_t gid = 0;
+    mode_t mode = 0660;
     const char *path = VCRYPTO_PATH;
-    while ((opt = getopt(argc, argv, "vdi:p:")) != -1) {
+    char *end;
+    g_dev.spin = 0;          /* interrupt-driven by default: no busy-waiting */
+    while ((opt = getopt(argc, argv, "vdi:M:p:U:G:F:m:s:t:P:")) != -1) {
         switch (opt) {
         case 'v': g_verbose = 1; break;
         case 'd': foreground = 1; break;
         case 'i': idx = (unsigned)strtoul(optarg, NULL, 0); break;
+        case 'M':
+            if (parse_mmio(optarg, &g_dev.mmio) != EOK) { usage(argv[0]); return EXIT_FAILURE; }
+            g_dev.use_mmio = 1;
+            break;
         case 'p': path = optarg; break;
+        case 'U':
+            uid = (uid_t)strtoul(optarg, &end, 10);
+            gid = (*end == ':') ? (gid_t)strtoul(end + 1, NULL, 10) : (gid_t)uid;
+            set_ids = 1;
+            break;
+        case 'G': g_monitor_uid = (uid_t)strtoul(optarg, NULL, 10); g_monitor_set = 1; break;
+        case 'F': g_failsafe = (unsigned)strtoul(optarg, NULL, 0); break;
+        case 'm': mode = (mode_t)strtoul(optarg, NULL, 8) & 0777; break;
+        case 's': g_dev.spin = (unsigned)strtoul(optarg, NULL, 0); break;
+        case 't': g_dev.timeout_ms = (unsigned)strtoul(optarg, NULL, 0); break;
+        case 'P': g_dev.irq_prio = (int)strtol(optarg, NULL, 0); break;
         default: usage(argv[0]); return EXIT_FAILURE;
         }
     }
     clock_gettime(CLOCK_MONOTONIC, &g_start);
 
+#if defined(__x86_64__)
     /* libpci accesses x86 config space through I/O ports from our process: request
        I/O privilege (needs PROCMGR_AID_IO) for this and every thread we create */
     if (ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)(_NTO_IO_LEVEL_1 | _NTO_TCTL_IO_LEVEL_INHERIT)) == -1) {
         fprintf(stderr, "devc-vcrypto: ThreadCtl(_NTO_TCTL_IO_LEVEL) failed: %s (run as root)\n", strerror(errno));
         return EXIT_FAILURE;
     }
+#endif
+
+    /* termination signals are handled synchronously by one thread; block them
+       before any thread exists so every thread inherits the mask */
+    static sigset_t sigs;
+    sigemptyset(&sigs);
+    sigaddset(&sigs, SIGTERM);
+    sigaddset(&sigs, SIGINT);
+    sigaddset(&sigs, SIGHUP);
+    pthread_sigmask(SIG_BLOCK, &sigs, NULL);
 
     slog2_buffer_set_config_t sc = {0};
     sc.buffer_set_name = "devc-vcrypto";
@@ -288,8 +753,23 @@ int main(int argc, char *argv[])
         vcrypto_hw_close(&g_dev);
         return EXIT_FAILURE;
     }
+    unsigned stale = vcrypto_hw_reclaim(&g_dev, VCRYPTO_MAX_SESSIONS);
+    if (stale) log_info("reclaimed %u stale device session(s) of a previous instance", stale);
+
+    pthread_t st;
+    if ((rc = pthread_create(&st, NULL, signal_thread, &sigs)) != EOK) {
+        log_err("cannot start signal thread: %s", strerror(rc));
+        vcrypto_hw_close(&g_dev);
+        return EXIT_FAILURE;
+    }
+    pthread_setname_np(st, "vcrypto-signal");
 
     dispatch_t *dpp = dispatch_create_channel(-1, DISPATCH_FLAG_NOLOCK);
+    if (dpp == NULL) {
+        log_err("dispatch_create_channel failed: %s", strerror(errno));
+        vcrypto_hw_close(&g_dev);
+        return EXIT_FAILURE;
+    }
     resmgr_attr_t rattr = {0};
     rattr.nparts_max = 4;
     rattr.msg_max_size = sizeof(io_devctl_t) + sizeof(vcrypto_cipher_hdr_t) + VCRYPTO_MAX_IV + VCRYPTO_MAX_DATA + 64;
@@ -298,25 +778,43 @@ int main(int argc, char *argv[])
     static resmgr_io_funcs_t ifuncs;
     iofunc_func_init(_RESMGR_CONNECT_NFUNCS, &cfuncs, _RESMGR_IO_NFUNCS, &ifuncs);
     ifuncs.read = io_read;
+    ifuncs.write = io_write;
     ifuncs.devctl = io_devctl;
+    cfuncs.open = io_open;
 
     static iofunc_attr_t attr;
-    iofunc_attr_init(&attr, S_IFCHR | 0666, NULL, NULL);
+    iofunc_attr_init(&attr, S_IFCHR | mode, NULL, NULL);
+    attr.uid = uid;
+    attr.gid = gid;
     attr.mount = &mountpoint;
 
     if (resmgr_attach(dpp, &rattr, path, _FTYPE_ANY, 0, &cfuncs, &ifuncs, &attr) == -1) {
         log_err("resmgr_attach(%s) failed: %s", path, strerror(errno));
+        vcrypto_hw_close(&g_dev);
         return EXIT_FAILURE;
     }
-    log_info("ready: %s", path);
+    dispatch_context_t *ctp = dispatch_context_alloc(dpp);
+    if (ctp == NULL) {
+        log_err("dispatch_context_alloc failed: %s", strerror(errno));
+        vcrypto_hw_close(&g_dev);
+        return EXIT_FAILURE;
+    }
     if (!foreground) {
         procmgr_daemon(EXIT_SUCCESS, 0);   /* stdio -> /dev/null; logs go to slog2 */
     }
+    if ((rc = drop_privileges(set_ids, uid, gid)) != EOK) {
+        log_err("cannot drop privileges: %s", strerror(rc));
+        vcrypto_hw_close(&g_dev);
+        return EXIT_FAILURE;
+    }
+    log_info("ready: %s (mode %03o, uid %d, gid %d)", path, (unsigned)mode, (int)getuid(), (int)getgid());
 
-    dispatch_context_t *ctp = dispatch_context_alloc(dpp);
-    for (;;) {
+    while (!g_dev.broken) {
         if (dispatch_block(ctp) == NULL) continue;
         dispatch_handler(ctp);
     }
-    return EXIT_SUCCESS;
+    /* fail fast: a fresh instance (started by the supervisor) resets the device */
+    log_err("exiting after device failure");
+    vcrypto_hw_close(&g_dev);
+    return EXIT_FAILURE;
 }

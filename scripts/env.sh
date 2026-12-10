@@ -20,7 +20,9 @@ if ! command -v qcc >/dev/null 2>&1; then
         export QNX_HOST=$_sdp/host/win64/x86_64
         export QNX_CONFIGURATION=${QNX_CONFIGURATION:-$(cygpath -m "$HOME")/.qnx}
         export QNX_CONFIGURATION_EXCLUSIVE=$QNX_CONFIGURATION
-        export PATH=$(cygpath -u "$QNX_HOST")/usr/bin:$(cygpath -u "$_sdp")/host/common/bin:$PATH
+        # appended, not prepended: the SDP ships Cygwin builds of grep, sed, ... that
+        # must not shadow Git Bash's own tools (qcc and make exist only in the SDP)
+        export PATH=$PATH:$(cygpath -u "$QNX_HOST")/usr/bin:$(cygpath -u "$_sdp")/host/common/bin
         ;;
     *)
         . "$QNX_SDP/qnxsdp-env.sh" >/dev/null
@@ -32,6 +34,6 @@ fi
 # fails with "Corrupted MAC" against the QNX sshd (aes-ctr only).
 _ssh=ssh; [ -x /usr/bin/ssh ] && _ssh=/usr/bin/ssh
 _scp=scp; [ -x /usr/bin/scp ] && _scp=/usr/bin/scp
-_sshopts="-i $QNX_SSH_KEY -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=30"
-qssh() { $_ssh -p "$QNX_SSH_PORT" $_sshopts "root@$QNX_SSH_HOST" "$@"; }
-qscp() { $_scp -P "$QNX_SSH_PORT" $_sshopts "$@"; }
+_sshopts=(-i "$QNX_SSH_KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=30)
+qssh() { "$_ssh" -p "$QNX_SSH_PORT" "${_sshopts[@]}" "root@$QNX_SSH_HOST" "$@"; }
+qscp() { "$_scp" -P "$QNX_SSH_PORT" "${_sshopts[@]}" "$@"; }

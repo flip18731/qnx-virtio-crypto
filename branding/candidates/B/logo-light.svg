@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+<title>vcrypto</title>
+<rect width="1200" height="400" fill="#FFFFFF"/>
+<g transform="translate(338 136) scale(2)"><defs><mask id="vc-cut" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+<rect width="64" height="64" rx="12" fill="#fff"/>
+<path d="M47,27V47H17V17H37" fill="none" stroke="#000" stroke-width="5.2" stroke-linecap="butt" stroke-linejoin="miter"/>
+</mask></defs>
+<rect width="64" height="64" rx="12" fill="#1BA39C" mask="url(#vc-cut)"/></g>
+<g transform="translate(506 228) scale(2)"><g fill="#0B0F14" stroke="#0B0F14"><g transform="translate(0 0)"><path d="M0,-28H5.34L11,-12.81L16.66,-28H22L11.56,0H10.44Z"/></g>
+<g transform="translate(24.5 0)"><path d="M23.52,-21.65A11.9,11.9 0 1 0 23.52,-6.35" fill="none" stroke-width="5"/></g>
+<g transform="translate(54.5 0)"><rect x="0" y="-28" width="5" height="28"/><path d="M2.5,-16C2.5,-22.5 6.5,-25.5 12,-25.5H15.5" fill="none" stroke-width="5"/></g>
+<g transform="translate(72.5 0)"><path d="M0,-28H5.34L11,-12.81L16.66,-28H22L7.08,12H1.75L8.33,-5.66Z"/></g>
+<g transform="translate(98.5 0)"><rect x="0" y="-28" width="5" height="40"/><circle cx="14.4" cy="-14" r="11.9" fill="none" stroke-width="5"/></g>
+<g transform="translate(132 0)"><rect x="0" y="-28" width="13" height="5"/><path d="M6,-36V-9C6,-4.5 8.5,-2.5 12.5,-2.5H13.5" fill="none" stroke-width="5"/></g>
+<g transform="translate(149 0)"><circle cx="14.4" cy="-14" r="11.9" fill="none" stroke-width="5"/></g></g></g>
+</svg>

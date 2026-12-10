@@ -1,0 +1,23 @@
+1796935084.046525	
+1796935084.047181	[1;36m=== 1. QNX 8.0 finds the virtio-crypto PCI device, driver attaches (least privilege) ===[0m
+1796935089.236599	QNX qnxdev 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+1796935089.236803	B000:D05:F00 @ idx 7
+1796935089.236922		vid/did: 1af4/1054
+1796935089.237099			Red Hat, Inc., Virtio 1.0 crypto
+1796935089.237253		class/subclass/reg: 00/ff/00
+1796935089.237545	crw-rw----  1 100 100 0,   1 2026-12-10 20:38 /dev/vcrypto
+1796935089.238241	     pid name                                                                                    uid 
+1796935089.238938	20975639 ./devc-vcrypto                                                                          100 
+1796935089.239309	devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+1796935089.239671	pci            : B0:D5:F0 (1af4:1054) irq 10
+1796935089.239857	device status  : ready
+1796935089.240085	services       : 0x7 (cipher)
+1796935089.240299	cipher algos   : aes-cbc 
+1796935089.240606	max key / req  : 64 bytes / 1048576 bytes
+1796935089.240720	sessions open  : 0
+1796935089.240825	requests       : 0
+1796935089.240931	bytes          : 0
+1796935089.241035	errors         : 0
+1796935089.241160	interrupts     : 253
+1796935089.241481	completions    : 0 by spin-poll, 256 after sleep
+1796935089.241644	uptime         : 2 s

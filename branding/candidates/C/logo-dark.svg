@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+  <title>vcrypto</title>
+  <rect width="1200" height="400" fill="#0B0F14"/>
+  <g transform="translate(214.08 16) scale(2.3)">
+    <path fill="#E9EEF3" d="M0,50H11L26,87.5L41,50H52L32,100H20Z"/>
+    <rect fill="#3D7BFF" x="19" y="43" width="14" height="14"/>
+    <path fill="none" stroke="#E9EEF3" stroke-width="10" d="M96.86,61.62A20,20 0 1 0 96.86,88.38"/>
+    <path fill="none" stroke="#E9EEF3" stroke-width="10" d="M111.58,100V73A18,18 0 0 1 129.58,55H132.58"/>
+    <path fill="#E9EEF3" d="M135.58,50H146.58L161.58,87.5L176.58,50H187.58L157.58,125H146.58L156.08,101.25Z"/>
+    <path fill="none" stroke="#E9EEF3" stroke-width="10" d="M199.58,50V125"/>
+    <circle fill="none" stroke="#E9EEF3" stroke-width="10" cx="219.58" cy="75" r="20"/>
+    <path fill="none" stroke="#E9EEF3" stroke-width="10" d="M261.58,33V83A12,12 0 0 0 273.58,95H278.58"/>
+    <path fill="none" stroke="#E9EEF3" stroke-width="10" d="M252.58,55H278.58"/>
+    <circle fill="none" stroke="#E9EEF3" stroke-width="10" cx="310.58" cy="75" r="20"/>
+  </g>
+</svg>

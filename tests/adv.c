@@ -1,0 +1,486 @@
+/* adv - adversarial / negative / concurrency regression tests for /dev/vcrypto
+ *   adv malformed | session | conc N ITERS | kill N | storm N | io
+ * SPDX-License-Identifier: Apache-2.0 */
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <devctl.h>
+#include <sys/iomsg.h>
+#include <sys/neutrino.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#include "vcrypto.h"
+
+#define CBC VCRYPTO_CIPHER_AES_CBC
+#define ENC VCRYPTO_OP_ENCRYPT
+#define DEC VCRYPTO_OP_DECRYPT
+
+static int npass, nfail;
+#define CHECK(name, cond, ...) do { int _c = (cond); printf("[%s] %s: ", _c ? "PASS" : "FAIL", name); \
+    printf(__VA_ARGS__); printf("\n"); fflush(stdout); if (_c) npass++; else nfail++; } while (0)
+#define NOTE(name, ...) do { printf("[NOTE] %s: ", name); printf(__VA_ARGS__); printf("\n"); fflush(stdout); } while (0)
+
+static const uint8_t K16[16] = {0x2b,0x7e,0x15,0x16,0x28,0xae,0xd2,0xa6,0xab,0xf7,0x15,0x88,0x09,0xcf,0x4f,0x3c};
+
+static int vopen(void) { int fd = open(VCRYPTO_PATH, O_RDWR); if (fd < 0) { perror("open"); } return fd; }
+
+static int sess(int fd, uint32_t algo, uint32_t op, const uint8_t *key, uint32_t kl, uint64_t *sid)
+{
+    vcrypto_session_t s; memset(&s, 0, sizeof(s));
+    s.algo = algo; s.op = op; s.keylen = kl;
+    if (key) memcpy(s.key, key, kl > 64 ? 64 : kl);
+    int rc = devctl(fd, DCMD_VCRYPTO_SESSION_CREATE, &s, sizeof(s), NULL);
+    if (sid) *sid = s.session_id;
+    return rc;
+}
+static int sdestroy(int fd, uint64_t sid) { return devctl(fd, DCMD_VCRYPTO_SESSION_DESTROY, &sid, sizeof(sid), NULL); }
+
+/* returns devctl rc; *st = header status */
+static int ciph(int fd, uint64_t sid, const uint8_t *iv, uint32_t ivlen, const uint8_t *in, uint8_t *out, uint32_t len, int *st)
+{
+    vcrypto_cipher_hdr_t h = { .session_id = sid, .ivlen = ivlen, .len = len, .status = -77 };
+    iov_t sv[3], rv[2];
+    SETIOV(&sv[0], &h, sizeof(h)); SETIOV(&sv[1], (void *)iv, ivlen); SETIOV(&sv[2], (void *)in, len);
+    SETIOV(&rv[0], &h, sizeof(h)); SETIOV(&rv[1], out, len);
+    int rc = devctlv(fd, DCMD_VCRYPTO_CIPHER, ivlen ? 3 : 2, 2, ivlen ? sv : (iov_t[]){sv[0], sv[2]}, rv, NULL);
+    if (st) *st = h.status;
+    return rc;
+}
+
+static int info(int fd, vcrypto_info_t *inf) { return devctl(fd, DCMD_VCRYPTO_INFO, inf, sizeof(*inf), NULL); }
+static unsigned nsess_dev(void) { int fd = vopen(); vcrypto_info_t i = {0}; info(fd, &i); close(fd); return i.sessions_open; }
+
+static int sw_cbc(int enc, const uint8_t *key, int kl, const uint8_t *iv, const uint8_t *in, uint8_t *out, int len)
+{
+    EVP_CIPHER_CTX *c = EVP_CIPHER_CTX_new();
+    const EVP_CIPHER *e = kl == 16 ? EVP_aes_128_cbc() : kl == 24 ? EVP_aes_192_cbc() : EVP_aes_256_cbc();
+    int l1 = 0, l2 = 0, ok = EVP_CipherInit_ex(c, e, NULL, key, iv, enc);
+    EVP_CIPHER_CTX_set_padding(c, 0);
+    ok = ok && EVP_CipherUpdate(c, out, &l1, in, len) && EVP_CipherFinal_ex(c, out + l1, &l2);
+    EVP_CIPHER_CTX_free(c);
+    return ok ? 0 : -1;
+}
+
+/* raw devctl: header with arbitrary nbytes, send sendlen bytes of payload */
+static int raw_devctl(int fd, unsigned dcmd, uint32_t nbytes, const void *payload, size_t sendlen, void *rbuf, size_t rlen)
+{
+    io_devctl_t m; memset(&m, 0, sizeof(m));
+    m.i.type = _IO_DEVCTL; m.i.combine_len = sizeof(m.i); m.i.dcmd = dcmd; m.i.nbytes = nbytes; m.i.zero = 0;
+    iov_t sv[2], rv[1];
+    SETIOV(&sv[0], &m.i, sizeof(m.i)); SETIOV(&sv[1], (void *)payload, sendlen);
+    SETIOV(&rv[0], rbuf, rlen);
+    long r = MsgSendv(fd, sv, sendlen ? 2 : 1, rv, 1);
+    return r == -1 ? errno : 0;
+}
+
+static const char *E(int rc) { static char b[64]; snprintf(b, sizeof b, "%d(%s)", rc, strerror(rc)); return b; }
+
+/* ------------------------------------------------------------------ */
+static int t_malformed(void)
+{
+    int fd = vopen(); uint64_t sid; int rc, st;
+    static uint8_t in[VCRYPTO_MAX_DATA + 64], out[VCRYPTO_MAX_DATA + 64], ref[VCRYPTO_MAX_DATA];
+    uint8_t iv[64] = {0};
+    unsigned s0 = nsess_dev();
+    rc = sess(fd, CBC, ENC, K16, 16, &sid);
+    CHECK("M0 create CBC-128 session", rc == EOK, "rc=%s sid=%llu", E(rc), (unsigned long long)sid);
+
+    rc = ciph(fd, sid, iv, 16, in, out, 0, &st);
+    CHECK("M1 len=0", rc == EINVAL, "rc=%s", E(rc));
+    rc = ciph(fd, sid, iv, 16, in, out, 15, &st);
+    CHECK("M2 len=15 (not block multiple) rejected or status!=0", rc != EOK || st != 0, "rc=%s status=%d", E(rc), st);
+    rc = ciph(fd, sid, iv, 16, in, out, 17, &st);
+    CHECK("M2b len=17", rc != EOK || st != 0, "rc=%s status=%d", E(rc), st);
+    rc = ciph(fd, sid, iv, 16, in, out, VCRYPTO_MAX_DATA + 16, &st);
+    CHECK("M3 len=MAX+16", rc == EINVAL || rc == EMSGSIZE, "rc=%s", E(rc));
+    RAND_bytes(in, VCRYPTO_MAX_DATA); RAND_bytes(iv, 16);
+    rc = ciph(fd, sid, iv, 16, in, out, VCRYPTO_MAX_DATA, &st);
+    sw_cbc(1, K16, 16, iv, in, ref, VCRYPTO_MAX_DATA);
+    CHECK("M4 len=MAX (65536) correct", rc == EOK && st == 0 && !memcmp(out, ref, VCRYPTO_MAX_DATA), "rc=%s status=%d", E(rc), st);
+    rc = ciph(fd, sid, iv, 8, in, out, 16, &st);
+    CHECK("M5 ivlen=8 on CBC rejected", rc != EOK || st != 0, "rc=%s status=%d", E(rc), st);
+    rc = ciph(fd, sid, iv, 17, in, out, 16, &st);
+    CHECK("M6 ivlen=17", rc == EINVAL, "rc=%s", E(rc));
+    rc = ciph(fd, sid, iv, 0, in, out, 16, &st);
+    CHECK("M7 ivlen=0 on CBC rejected (no implicit device-side IV chaining)", rc == EINVAL, "rc=%s", E(rc));
+
+    /* header claims more than is sent */
+    {
+        struct { vcrypto_cipher_hdr_t h; uint8_t iv[16]; uint8_t d[32]; } m = { .h = { .session_id = sid, .ivlen = 16, .len = 4096 } };
+        rc = devctl(fd, DCMD_VCRYPTO_CIPHER, &m, sizeof(m), NULL);
+        CHECK("M8 hdr.len=4096 but nbytes=hdr+48", rc == EINVAL, "rc=%s", E(rc));
+        m.h.len = 0xFFFFFFF0u;
+        rc = devctl(fd, DCMD_VCRYPTO_CIPHER, &m, sizeof(m), NULL);
+        CHECK("M8b hdr.len=0xFFFFFFF0", rc == EINVAL, "rc=%s", E(rc));
+        m.h.len = 16; m.h.ivlen = 0xFFFFFFF0u;
+        rc = devctl(fd, DCMD_VCRYPTO_CIPHER, &m, sizeof(m), NULL);
+        CHECK("M8c hdr.ivlen=0xFFFFFFF0", rc == EINVAL, "rc=%s", E(rc));
+        m.h.ivlen = 16; m.h.len = 32;
+        rc = devctl(fd, DCMD_VCRYPTO_CIPHER, &m, 8, NULL);
+        CHECK("M9 nbytes=8 < sizeof(hdr)", rc == EINVAL, "rc=%s", E(rc));
+        /* raw message: nbytes field lies (claims 64 KiB, sends 72 bytes) */
+        uint8_t rb[256];
+        rc = raw_devctl(fd, DCMD_VCRYPTO_CIPHER, 65536, &m, sizeof(m), rb, sizeof(rb));
+        CHECK("M10 raw nbytes=65536 but 72 bytes sent", rc == EMSGSIZE || rc == EINVAL, "rc=%s", E(rc));
+        rc = raw_devctl(fd, DCMD_VCRYPTO_CIPHER, 0xFFFFFFFFu, &m, sizeof(m), rb, sizeof(rb));
+        CHECK("M10b raw nbytes=0xFFFFFFFF", rc == EMSGSIZE || rc == EINVAL, "rc=%s", E(rc));
+        /* nbytes smaller than actually sent but >= hdr+iv+len: should work */
+        rc = raw_devctl(fd, DCMD_VCRYPTO_CIPHER, sizeof(m), &m, sizeof(m), rb, sizeof(rb));
+        CHECK("M10c raw nbytes exact", rc == EOK, "rc=%s", E(rc));
+        /* raw message whose nbytes claims hdr+iv+len but the message is truncated
+           (sender stops after the header) */
+        rc = raw_devctl(fd, DCMD_VCRYPTO_CIPHER, sizeof(m), &m, sizeof(m.h), rb, sizeof(rb));
+        CHECK("M10d raw nbytes=72 but only 24 bytes sent", rc == EMSGSIZE || rc == EINVAL, "rc=%s", E(rc));
+        /* message bigger than the receive buffer: hdr+iv+64K+extra */
+        static uint8_t big[24 + 16 + VCRYPTO_MAX_DATA + 4096];
+        memcpy(big, &m.h, sizeof(m.h));
+        ((vcrypto_cipher_hdr_t *)big)->len = VCRYPTO_MAX_DATA;
+        rc = devctl(fd, DCMD_VCRYPTO_CIPHER, big, sizeof(big), NULL);
+        CHECK("M11 nbytes > receive buffer (hdr says 64K, sends 64K+4K)", rc == EMSGSIZE || rc == EOK, "rc=%s", E(rc));
+        /* zero-length raw with no payload at all */
+        rc = raw_devctl(fd, DCMD_VCRYPTO_CIPHER, 0, NULL, 0, rb, sizeof(rb));
+        CHECK("M12 raw CIPHER, nbytes=0, no payload", rc == EINVAL, "rc=%s", E(rc));
+        rc = raw_devctl(fd, DCMD_VCRYPTO_SESSION_CREATE, 0, NULL, 0, rb, sizeof(rb));
+        CHECK("M12b raw SESSION_CREATE, nbytes=0", rc == EINVAL, "rc=%s", E(rc));
+        rc = raw_devctl(fd, DCMD_VCRYPTO_SESSION_DESTROY, 4, &sid, 4, rb, sizeof(rb));
+        CHECK("M12c raw SESSION_DESTROY, nbytes=4", rc == EINVAL, "rc=%s", E(rc));
+        rc = raw_devctl(fd, DCMD_VCRYPTO_INFO, 0, NULL, 0, rb, 8);
+        CHECK("M12d INFO with 8-byte reply buffer", rc == EOK, "rc=%s", E(rc));
+    }
+
+    /* unknown dcmds */
+    rc = devctl(fd, __DIOTF(_DCMD_MISC, 0x44, vcrypto_cipher_hdr_t), in, 64, NULL);
+    CHECK("M13 unknown dcmd 0x44", rc == ENOSYS || rc == ENOTTY, "rc=%s", E(rc));
+    rc = devctl(fd, __DIOF(_DCMD_MISC, 0x43, vcrypto_cipher_hdr_t), in, 64, NULL);
+    CHECK("M13b CIPHER nr with wrong direction bits", rc == ENOSYS || rc == ENOTTY, "rc=%s", E(rc));
+    rc = devctl(fd, 0xFFFFFFFF, in, 64, NULL);
+    CHECK("M13c dcmd 0xFFFFFFFF", rc != EOK, "rc=%s", E(rc));
+
+    /* keylen / algo / op */
+    static const uint32_t kls[] = {0, 1, 15, 17, 23, 31, 33, 48, 64, 65, 1000, 0xFFFFFFFFu};
+    for (unsigned i = 0; i < sizeof(kls) / sizeof(kls[0]); i++) {
+        uint8_t key[64]; memset(key, 0x11, 64);
+        uint64_t x = 0;
+        rc = sess(fd, CBC, ENC, key, kls[i], &x);
+        char n[64]; snprintf(n, sizeof n, "M14 keylen=%u rejected", kls[i]);
+        CHECK(n, rc != EOK, "rc=%s", E(rc));
+        if (rc == EOK) sdestroy(fd, x);
+    }
+    static const uint32_t okls[] = {16, 24, 32};
+    for (unsigned i = 0; i < 3; i++) {
+        uint64_t x; rc = sess(fd, CBC, DEC, K16, okls[i], &x);
+        char n[64]; snprintf(n, sizeof n, "M15 keylen=%u accepted", okls[i]);
+        CHECK(n, rc == EOK, "rc=%s", E(rc));
+        if (rc == EOK) sdestroy(fd, x);
+    }
+    static const uint32_t algos[] = {0, 1, 2, 4, 14, 31, 32, 33, 0x80000003u, 0xFFFFFFFFu};
+    for (unsigned i = 0; i < sizeof(algos) / sizeof(algos[0]); i++) {
+        uint64_t x; rc = sess(fd, algos[i], ENC, K16, 16, &x);
+        char n[64]; snprintf(n, sizeof n, "M16 algo=%u (unsupported) rejected", algos[i]);
+        CHECK(n, rc != EOK, "rc=%s", E(rc));
+        if (rc == EOK) sdestroy(fd, x);
+    }
+    static const uint32_t ops[] = {0, 3, 0xFFFFFFFFu};
+    for (unsigned i = 0; i < 3; i++) {
+        uint64_t x; rc = sess(fd, CBC, ops[i], K16, 16, &x);
+        char n[64]; snprintf(n, sizeof n, "M17 op=%u rejected", ops[i]);
+        CHECK(n, rc != EOK, "rc=%s", E(rc));
+        if (rc == EOK) sdestroy(fd, x);
+    }
+    sdestroy(fd, sid);
+    close(fd);
+    unsigned s1 = nsess_dev();
+    CHECK("M99 sessions_open back to baseline", s1 == s0, "before=%u after=%u", s0, s1);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+static int t_session(void)
+{
+    int fd = vopen(), fd2 = vopen(); uint64_t sid, sid2; int rc, st;
+    uint8_t iv[16] = {0}, in[64] = {0}, out[64];
+    unsigned s0 = nsess_dev();
+    rc = ciph(fd, 12345, iv, 16, in, out, 16, &st);
+    CHECK("S1 cipher with never-created sid", rc == ENOENT, "rc=%s", E(rc));
+    rc = ciph(fd, 0, iv, 16, in, out, 16, &st);
+    CHECK("S1b cipher sid=0 on fresh fd", rc == ENOENT, "rc=%s", E(rc));
+    rc = sdestroy(fd, 777);
+    CHECK("S1c destroy never-created sid", rc == ENOENT, "rc=%s", E(rc));
+    sess(fd, CBC, ENC, K16, 16, &sid);
+    rc = sdestroy(fd, sid);
+    CHECK("S2 destroy", rc == EOK, "rc=%s", E(rc));
+    rc = ciph(fd, sid, iv, 16, in, out, 16, &st);
+    CHECK("S2b cipher on destroyed sid", rc == ENOENT, "rc=%s", E(rc));
+    rc = sdestroy(fd, sid);
+    CHECK("S2c double destroy", rc == ENOENT, "rc=%s", E(rc));
+
+    sess(fd, CBC, ENC, K16, 16, &sid);
+    sess(fd2, CBC, ENC, K16, 16, &sid2);
+    rc = ciph(fd2, sid, iv, 16, in, out, 16, &st);
+    CHECK("S3 cipher with sid of another fd", rc == ENOENT, "rc=%s (sid=%llu other=%llu)", E(rc), (unsigned long long)sid, (unsigned long long)sid2);
+    rc = sdestroy(fd2, sid);
+    CHECK("S3b destroy sid of another fd", rc == ENOENT, "rc=%s", E(rc));
+    rc = ciph(fd, sid, iv, 16, in, out, 16, &st);
+    CHECK("S3c owner still works", rc == EOK && st == 0, "rc=%s st=%d", E(rc), st);
+    sdestroy(fd, sid); sdestroy(fd2, sid2);
+
+    /* destroyed sid reused by device for another fd: old owner must not reach it */
+    sess(fd, CBC, ENC, K16, 16, &sid);
+    sdestroy(fd, sid);
+    sess(fd2, CBC, ENC, K16, 16, &sid2);
+    rc = ciph(fd, sid2, iv, 16, in, out, 16, &st);
+    CHECK("S4 recycled sid not usable by previous owner", rc == ENOENT, "rc=%s (device reused the id: %s)", E(rc), sid == sid2 ? "yes" : "no");
+    sdestroy(fd2, sid2);
+
+    /* per-fd limit */
+    uint64_t ids[70]; int n = 0;
+    for (int i = 0; i < 70; i++) { if (sess(fd, CBC, ENC, K16, 16, &ids[n]) == EOK) n++; else break; }
+    rc = sess(fd, CBC, ENC, K16, 16, NULL);
+    CHECK("S5 per-fd session cap (64)", n == 64 && rc == EAGAIN, "created=%d next rc=%s", n, E(rc));
+    unsigned s1 = nsess_dev();
+    close(fd);
+    unsigned s2 = nsess_dev();
+    CHECK("S6 close fd without destroy frees device sessions", s1 == s0 + 64 && s2 == s0, "base=%u with64=%u afterclose=%u", s0, s1, s2);
+
+    /* global exhaustion across fds */
+    int fds[16]; int tot = 0, nf = 0, lastrc = 0;
+    for (nf = 0; nf < 16; nf++) {
+        fds[nf] = vopen();
+        int k;
+        for (k = 0; k < 64; k++) { lastrc = sess(fds[nf], CBC, ENC, K16, 16, NULL); if (lastrc) break; tot++; }
+        if (k < 64) { nf++; break; }
+    }
+    /* the victim is a different process (a fork child has its own pid) */
+    pid_t vp = fork();
+    if (vp == 0) {
+        int fdc = vopen(); uint64_t vsc;
+        _exit(sess(fdc, CBC, ENC, K16, 16, &vsc) == EOK ? 0 : 1);
+    }
+    int vst = 0;
+    waitpid(vp, &vst, 0);
+    rc = (WIFEXITED(vst) && WEXITSTATUS(vst) == 0) ? EOK : EAGAIN;
+    CHECK("S7 one process cannot starve others of device sessions", tot <= 64 && rc == EOK, "hog got %d, other process rc=%s", tot, E(rc));
+    int fdv = vopen(); uint64_t vs;
+    for (int i = 0; i < nf; i++) close(fds[i]);
+    rc = sess(fdv, CBC, ENC, K16, 16, &vs);
+    CHECK("S7b after hog closes, create works again", rc == EOK, "rc=%s", E(rc));
+    close(fdv);
+    unsigned s3 = nsess_dev();
+    CHECK("S7c sessions_open back to baseline", s3 == s0, "base=%u now=%u", s0, s3);
+
+    /* fork shares the OCB */
+    fd = vopen(); sess(fd, CBC, ENC, K16, 16, &sid);
+    pid_t p = fork();
+    if (p == 0) {
+        int r1 = ciph(fd, sid, iv, 16, in, out, 16, &st);
+        int r2 = sdestroy(fd, sid);
+        _exit((r1 == EOK ? 0 : 1) | (r2 == EOK ? 0 : 2));
+    }
+    int ws; waitpid(p, &ws, 0);
+    rc = ciph(fd, sid, iv, 16, in, out, 16, &st);
+    NOTE("S8 fork", "child exit=%d (0=child could use+destroy parent's session); parent cipher afterwards rc=%s", WEXITSTATUS(ws), E(rc));
+    close(fd);
+    /* dup */
+    fd = vopen(); sess(fd, CBC, ENC, K16, 16, &sid);
+    int fdd = dup(fd); close(fd);
+    rc = ciph(fdd, sid, iv, 16, in, out, 16, &st);
+    CHECK("S9 session survives close of one dup'd fd", rc == EOK && st == 0, "rc=%s", E(rc));
+    close(fdd);
+    close(fd2);
+    unsigned s4 = nsess_dev();
+    CHECK("S99 sessions_open back to baseline", s4 == s0, "base=%u now=%u", s0, s4);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+static volatile int g_stop;
+static int g_iters = 200;
+static int g_shared_fd = -1;
+static uint64_t g_shared_sid;
+static uint8_t g_shared_key[32];
+
+static int verify_loop(int fd, int iters, unsigned seed, int shared, long *bad, long *errs)
+{
+    static __thread uint8_t in[16384], hw[16384], sw[16384], back[16384];
+    for (int i = 0; i < iters && !g_stop; i++) {
+        uint8_t key[32], iv[16];
+        int kl = shared ? 32 : (int[]){16, 24, 32}[rand_r(&seed) % 3];
+        uint32_t len = 16u * (1u + rand_r(&seed) % (sizeof(in) / 16));
+        RAND_bytes(iv, 16); RAND_bytes(in, (int)len);
+        uint64_t se, sd = 0; int rc, st = -1, st2 = -1;
+        if (shared) { memcpy(key, g_shared_key, 32); se = g_shared_sid; rc = 0; }
+        else { RAND_bytes(key, kl); rc = sess(fd, CBC, ENC, key, kl, &se); }
+        if (rc == 0) rc = ciph(fd, se, iv, 16, in, hw, len, &st);
+        if (!shared) {
+            int r2 = sess(fd, CBC, DEC, key, kl, &sd);
+            if (r2 == 0 && rc == 0) r2 = ciph(fd, sd, iv, 16, hw, back, len, &st2); else st2 = 0, memcpy(back, in, len);
+            sdestroy(fd, se); sdestroy(fd, sd);
+            if (r2) { (*errs)++; continue; }
+        } else st2 = 0, memcpy(back, in, len);
+        if (rc || st || st2) { (*errs)++; if (*errs < 4) fprintf(stderr, "  pid %d err rc=%d st=%d st2=%d\n", getpid(), rc, st, st2); continue; }
+        sw_cbc(1, key, kl, iv, in, sw, (int)len);
+        if (memcmp(hw, sw, len) || memcmp(back, in, len)) { (*bad)++; if (*bad < 4) fprintf(stderr, "  pid %d MISMATCH len=%u\n", getpid(), len); }
+    }
+    return 0;
+}
+
+static void *thr(void *a)
+{
+    long bad = 0, errs = 0;
+    verify_loop(g_shared_fd, g_iters, (unsigned)(uintptr_t)a, ((uintptr_t)a & 1) == 0, &bad, &errs);
+    long *r = malloc(2 * sizeof(long)); r[0] = bad; r[1] = errs; return r;
+}
+
+static int t_conc(int nproc, int iters)
+{
+    unsigned s0 = nsess_dev();
+    pid_t kids[64];
+    /* churner: create/destroy sessions and open/close fds */
+    pid_t ch = fork();
+    if (ch == 0) {
+        long n = 0;
+        for (;;) {
+            int fd = vopen(); uint64_t s[8];
+            for (int i = 0; i < 8; i++) sess(fd, CBC, i & 1 ? ENC : DEC, K16, 16, &s[i]);
+            for (int i = 0; i < 8; i += 2) sdestroy(fd, s[i]);
+            close(fd); n++;
+        }
+    }
+    for (int p = 0; p < nproc; p++) {
+        kids[p] = fork();
+        if (kids[p] == 0) {
+            int fd = vopen(); long bad = 0, errs = 0;
+            verify_loop(fd, iters, (unsigned)getpid(), 0, &bad, &errs);
+            printf("  proc %d: iters=%d mismatches=%ld errors=%ld\n", p, iters, bad, errs);
+            fflush(stdout);
+            _exit(bad ? 2 : errs ? 1 : 0);
+        }
+    }
+    /* threads in this process sharing one fd (even ids share one session too) */
+    g_shared_fd = vopen(); RAND_bytes(g_shared_key, 32);
+    sess(g_shared_fd, CBC, ENC, g_shared_key, 32, &g_shared_sid);
+    g_iters = iters;
+    pthread_t t[8];
+    for (uintptr_t i = 0; i < 8; i++) pthread_create(&t[i], NULL, thr, (void *)(i + 1000));
+    long tb = 0, te = 0;
+    for (int i = 0; i < 8; i++) { long *r; pthread_join(t[i], (void **)&r); tb += r[0]; te += r[1]; free(r); }
+    int fails = 0;
+    for (int p = 0; p < nproc; p++) { int ws; waitpid(kids[p], &ws, 0); if (!WIFEXITED(ws) || WEXITSTATUS(ws)) fails++; }
+    kill(ch, SIGKILL); waitpid(ch, NULL, 0);
+    close(g_shared_fd);
+    CHECK("C1 parallel processes: device == OpenSSL, round-trip ok", fails == 0, "%d/%d procs had errors/mismatches", fails, nproc);
+    CHECK("C2 8 threads on one fd (4 share one session)", tb == 0 && te == 0, "mismatches=%ld errors=%ld", tb, te);
+    usleep(200000);
+    unsigned s1 = nsess_dev();
+    CHECK("C3 sessions_open back to baseline after churn+SIGKILL of churner", s1 == s0, "base=%u now=%u", s0, s1);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+static int t_kill(int rounds)
+{
+    unsigned s0 = nsess_dev();
+    for (int r = 0; r < rounds; r++) {
+        pid_t p = fork();
+        if (p == 0) {
+            int fd = vopen(); uint64_t s[10];
+            for (int i = 0; i < 10; i++) sess(fd, CBC, ENC, K16, 16, &s[i]);
+            static uint8_t b[VCRYPTO_MAX_DATA], o[VCRYPTO_MAX_DATA]; uint8_t iv[16] = {0};
+            for (;;) ciph(fd, s[0], iv, 16, b, o, VCRYPTO_MAX_DATA, NULL);
+        }
+        usleep(1000 * (1 + (rand() % 50)));
+        kill(p, SIGKILL); waitpid(p, NULL, 0);
+    }
+    usleep(300000);
+    unsigned s1 = nsess_dev();
+    CHECK("R1 SIGKILL clients mid-request: sessions reclaimed", s1 == s0, "rounds=%d base=%u now=%u", rounds, s0, s1);
+    return 0;
+}
+
+static int t_storm(int n)
+{
+    unsigned s0 = nsess_dev(); int fails = 0;
+    for (int i = 0; i < n; i++) {
+        int fd = open(VCRYPTO_PATH, O_RDWR);
+        if (fd < 0) { fails++; continue; }
+        if (i & 1) sess(fd, CBC, ENC, K16, 16, NULL);
+        close(fd);
+    }
+    /* fd leak: open many without closing */
+    int fds[4096]; int k;
+    for (k = 0; k < 4096; k++) { fds[k] = open(VCRYPTO_PATH, O_RDWR); if (fds[k] < 0) break; }
+    int e = errno;
+    for (int i = 0; i < k; i++) close(fds[i]);
+    unsigned s1 = nsess_dev();
+    CHECK("R2 open/close storm", fails == 0 && s1 == s0, "%d opens, %d failed; base=%u now=%u", n, fails, s0, s1);
+    NOTE("R2b simultaneous opens", "opened %d fds before failing (%s)", k, k < 4096 ? strerror(e) : "no failure");
+    return 0;
+}
+
+static int t_io(void)
+{
+    int fd = open(VCRYPTO_PATH, O_RDONLY);
+    char a[2048], b[2048]; ssize_t na = read(fd, a, sizeof a);
+    lseek(fd, 0, SEEK_SET);
+    ssize_t nb = 0, r; while ((r = read(fd, b + nb, 1)) == 1) nb++;
+    CHECK("R3 1-byte reads give same length as bulk read", nb == na && na > 0, "bulk=%zd bytewise=%zd", na, nb);
+    off_t o = lseek(fd, 1000000000LL, SEEK_SET); r = read(fd, a, 100);
+    CHECK("R3b read at offset 1e9 returns 0", r == 0, "lseek=%lld read=%zd errno=%d", (long long)o, r, r < 0 ? errno : 0);
+    o = lseek(fd, 0x7fffffffffffff00LL, SEEK_SET); r = read(fd, a, 100);
+    CHECK("R3c read at offset ~2^63 returns 0", r == 0, "lseek=%lld read=%zd", (long long)o, r);
+    o = lseek(fd, -10, SEEK_SET);
+    CHECK("R3d lseek negative fails", o == -1, "lseek=%lld errno=%d", (long long)o, errno);
+    r = pread(fd, a, 100, 5);
+    CHECK("R3e pread offset 5", r > 0, "r=%zd errno=%d", r, r < 0 ? errno : 0);
+    r = read(fd, a, 0);
+    CHECK("R3f read 0 bytes", r == 0, "r=%zd", r);
+    close(fd);
+    fd = open(VCRYPTO_PATH, O_RDWR);
+    r = write(fd, "hello", 5);
+    CHECK("R3g write() is refused, not silently discarded", r < 0 && errno == ENOSYS, "write returned %zd errno=%d", r, r < 0 ? errno : 0);
+    close(fd);
+    fd = open(VCRYPTO_PATH, O_WRONLY);
+    r = read(fd, a, 10);
+    CHECK("R3h read on O_WRONLY fd fails", r == -1, "r=%zd errno=%d", r, errno);
+    uint64_t sid; int rc = sess(fd, CBC, ENC, K16, 16, &sid);
+    NOTE("R3i devctl on O_WRONLY fd", "session create rc=%s", E(rc));
+    close(fd);
+    fd = open(VCRYPTO_PATH, O_RDONLY);
+    rc = sess(fd, CBC, ENC, K16, 16, &sid);
+    CHECK("R3j devctl on O_RDONLY fd cannot use the device", rc == EBADF, "session create rc=%s", E(rc));
+    close(fd);
+    /* non-root */
+    pid_t p = fork();
+    if (p == 0) {
+        if (setgid(100) || setuid(100)) _exit(9);
+        int f = open(VCRYPTO_PATH, O_RDWR);
+        if (f < 0) _exit(10);
+        int rr = sess(f, CBC, ENC, K16, 16, &sid);
+        _exit(rr == EOK ? 0 : 11);
+    }
+    int ws; waitpid(p, &ws, 0);
+    NOTE("R4 non-root (uid 100)", "exit=%d (0 = unprivileged user can open /dev/vcrypto and create sessions; 9 = setuid failed; 10 = open failed)", WEXITSTATUS(ws));
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc < 2) { fprintf(stderr, "usage: adv malformed|session|conc N ITERS|kill N|storm N|io\n"); return 2; }
+    srand(time(NULL) ^ getpid());
+    if (!strcmp(argv[1], "malformed")) t_malformed();
+    else if (!strcmp(argv[1], "session")) t_session();
+    else if (!strcmp(argv[1], "conc")) t_conc(argc > 2 ? atoi(argv[2]) : 6, argc > 3 ? atoi(argv[3]) : 100);
+    else if (!strcmp(argv[1], "kill")) t_kill(argc > 2 ? atoi(argv[2]) : 20);
+    else if (!strcmp(argv[1], "storm")) t_storm(argc > 2 ? atoi(argv[2]) : 1000);
+    else if (!strcmp(argv[1], "io")) t_io();
+    printf("summary: %d pass, %d fail\n", npass, nfail);
+    return nfail ? 1 : 0;
+}

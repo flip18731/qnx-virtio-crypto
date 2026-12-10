@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>vcrypto demo renderer</title>
+<style>html,body{margin:0;background:#0B0F14;overflow:hidden}canvas{display:block}</style></head>
+<body><canvas id="c" width="1920" height="1080"></canvas>
+<script>
+'use strict';
+// ---------- brand ----------
+const W = 1920, H = 1080, FPS = 30;
+const C = { bg: '#0B0F14', panel: '#11161D', panel2: '#151B23', line: '#1E2630', ink: '#E9EEF3', soft: '#C3CBD6', mute: '#8A94A3', dim: '#5B6573',
+  blue: '#3D7BFF', pass: '#4CC38A', warn: '#E5A84B', bad: '#F0645A' };
+const SANS = '"Segoe UI Variable Display","Segoe UI",Inter,Arial,sans-serif';
+const MONO = '"Cascadia Mono",Consolas,monospace';
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const P = new URLSearchParams(location.search);
+const log = m => fetch('/log', { method: 'POST', body: String(m) });
+const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.pow(1 - x, 3);
+const easeIn = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * x;
+const inout = x => x <= 0 ? 0 : x >= 1 ? 1 : x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+function img(src) { return new Promise(r => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = src; }); }
+
+// ---------- pacing ----------
+// ssh delivers the output in bursts, so the pacing is edited like a cut:
+// a steady cascade, plus a pause before each key line so the viewer can follow.
+function timed(rows, o = {}) {
+  const step = o.step ?? .14, pauses = o.pauses || [];
+  let t = o.start ?? 1.9; const out = [];
+  rows.forEach((r, i) => {
+    if (i) t += step;
+    for (const [re, p] of pauses) if (re.test(r.s)) { t += p; break; }
+    out.push({ s: r.s, at: t });
+  });
+  return out;
+}
+
+// ---------- drawing helpers ----------
+function rrect(x, y, w, h, r) { g.beginPath(); g.roundRect(x, y, w, h, r); }
+function text(s, x, y, font, color, align = 'left', alpha = 1, ls = 0) {
+  g.save(); g.globalAlpha *= alpha; g.font = font; g.fillStyle = color; g.textAlign = align; g.textBaseline = 'alphabetic';
+  if (ls) g.letterSpacing = ls + 'px'; g.fillText(s, x, y); g.restore();
+}
+function tw(s, font) { g.save(); g.font = font; const w = g.measureText(s).width; g.restore(); return w; }
+function wrap(s, font, maxW) {
+  g.save(); g.font = font; const words = s.split(' '), lines = []; let cur = '';
+  for (const w of words) { const t = cur ? cur + ' ' + w : w; if (g.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t; }
+  if (cur) lines.push(cur); g.restore(); return lines;
+}
+function background(T) {
+  g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+  // a very slow drifting light, so static shots never look frozen
+  const cx = W * (.68 + .05 * Math.sin(T / 9)), cy = H * (.32 + .04 * Math.cos(T / 11));
+  const r = g.createRadialGradient(cx, cy, 0, cx, cy, W * .8);
+  r.addColorStop(0, 'rgba(61,123,255,0.05)'); r.addColorStop(1, 'rgba(61,123,255,0)'); g.fillStyle = r; g.fillRect(0, 0, W, H);
+}
+function block(x, y, s, color = C.blue, a = 1) { g.save(); g.globalAlpha *= a; g.fillStyle = color; g.fillRect(x, y, s, s); g.restore(); }
+function pill(label, x, y, color, a) {
+  const f = `600 15px ${SANS}`, w = tw(label, f) + 34;
+  g.save(); g.globalAlpha *= a; rrect(x, y - 15, w, 30, 15); g.fillStyle = color; g.globalAlpha *= .16; g.fill(); g.restore();
+  g.save(); g.globalAlpha *= a; rrect(x, y - 15, w, 30, 15); g.strokeStyle = color; g.lineWidth = 1.2; g.stroke(); g.restore();
+  block(x + 12, y - 3.5, 7, color, a); text(label, x + 25, y + 5.5, f, color, 'left', a);
+  return w;
+}
+
+// syntax colouring of one terminal line -> segments + optional row marker
+function paint(s) {
+  let m;
+  if (/^>>> /.test(s)) return { segs: [[s, C.warn]], mark: C.warn };
+  if (/^REJECTED/.test(s)) return { segs: [['REJECTED', C.bad], [s.slice(8), C.ink]], mark: C.bad };
+  if ((m = s.match(/^\[(PASS|SKIP|FAIL)\](.*)$/))) return { segs: [['[' + m[1] + ']', m[1] === 'PASS' ? C.pass : m[1] === 'FAIL' ? C.bad : C.dim], [m[2], m[1] === 'SKIP' ? C.dim : C.ink]] };
+  if ((m = s.match(/^([0-9a-f]{64})(\s+.*)$/))) return { segs: [[m[1], C.blue], [m[2], C.ink]], mark: C.blue };
+  if (/reclaimed|terminated by|exited \(status|restart #/.test(s)) return { segs: [[s, C.ink]], mark: C.blue };
+  if (/^(summary|KAT|cross-check|\d+ round trips)/.test(s) || /\b0 fail(ed)?\b/.test(s)) return { segs: [[s, C.pass]] };
+  if (/^\s*#|^\s*<|^\s+pid name/.test(s)) return { segs: [[s, C.mute]] };
+  if ((m = s.match(/^(\s*)([a-z][a-z /]+?)(\s+:\s)(.*)$/))) return { segs: [[m[1] + m[2] + m[3], C.mute], [m[4], C.ink]] };
+  return { segs: [[s, C.ink]] };
+}
+// C syntax colouring for code spotlights
+const KW = /^(static|const|unsigned|int|return|if|for|void|uint8_t|uint64_t|size_t|struct)$/;
+function paintC(line) {
+  const out = []; const ci = line.search(/\/\*|^\s+\*|^\s{3,}[a-z(].*\*\/\s*$/);
+  let code = line, com = '';
+  const k = line.indexOf('/*'); if (k >= 0) { code = line.slice(0, k); com = line.slice(k); }
+  else if (/^\s*\*/.test(line) || (/^\s{3,}\S/.test(line) && /\*\/\s*$/.test(line)) || line._inComment) { code = ''; com = line; }
+  code.split(/(\b[A-Za-z_][A-Za-z0-9_]*\b|\d+|"[^"]*")/).forEach(t => {
+    if (!t) return;
+    let col = C.ink;
+    if (KW.test(t)) col = '#7FA8FF'; else if (/^PROCMGR_|^EOK$|^ETIMEDOUT$|^EIO$|^INVSESS$/.test(t)) col = '#E5C07B';
+    else if (/^\d+$/.test(t)) col = '#E5A84B'; else if (/^"/.test(t)) col = C.pass; else if (/^[a-z_]+$/.test(t) && /\($/.test(code.slice(code.indexOf(t) + t.length, code.indexOf(t) + t.length + 1))) col = '#9CDCFE';
+    out.push([t, col]);
+  });
+  if (com) out.push([com, '#6A7686']);
+  return out;
+}
+function markComments(lines) { let inC = false; return lines.map(l => { const o = new String(l); if (inC) o._inComment = true; if (l.includes('/*')) inC = !l.includes('*/'); else if (l.includes('*/')) inC = false; return o; }); }
+
+// terminal window: lines [{s,at}], t = seconds into segment
+function terminal(lines, t, o) {
+  const x = o.x, y = o.y, w = o.w, h = o.h, fs = o.fs || 21, lh = Math.round(fs * 1.5), pad = 30, top = 52;
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 50; g.shadowOffsetY = 18;
+  rrect(x, y, w, h, 14); g.fillStyle = C.panel; g.fill(); g.restore();
+  rrect(x, y, w, h, 14); g.strokeStyle = C.line; g.lineWidth = 1; g.stroke();
+  g.fillStyle = C.line; g.fillRect(x, y + top, w, 1);
+  for (let i = 0; i < 3; i++) { g.beginPath(); g.arc(x + 26 + i * 20, y + top / 2, 5.5, 0, 7); g.fillStyle = '#2A333F'; g.fill(); }
+  text(o.title || 'QNX OS 8.0  ·  x86_64 (QEMU)', x + w / 2, y + 33, `500 16px ${SANS}`, C.mute, 'center');
+  const cmd = o.cmd || '', tStart = .35, cps = 28, typed = cmd.slice(0, Math.max(0, Math.floor((t - tStart) * cps)));
+  const vis = lines.filter(l => l.at <= t), maxRows = Math.floor((h - top - pad * 2) / lh) - 1;
+  const rowsNeeded = vis.length + 1; let scroll = Math.max(0, rowsNeeded - maxRows);
+  if (rowsNeeded > maxRows && vis.length) { const last = vis[vis.length - 1]; scroll -= 1 - ease((t - last.at) / .18); }
+  g.save(); g.beginPath(); g.rect(x, y + top + 1, w, h - top - 1); g.clip();
+  const ox = x + pad, oy = y + top + pad + fs - scroll * lh;
+  g.font = `400 ${fs}px ${MONO}`;
+  text('#', ox, oy, `600 ${fs}px ${MONO}`, C.blue); text(typed, ox + fs * 1.15, oy, `400 ${fs}px ${MONO}`, C.ink);
+  const cmdDone = t > tStart + cmd.length / cps + .15;
+  if (!vis.length && (Math.floor(t * 2.2) % 2 === 0 || !cmdDone)) { g.fillStyle = C.ink; g.fillRect(ox + fs * 1.15 + g.measureText(typed).width + 2, oy - fs * .8, fs * .55, fs * 1.0); }
+  const rowY = [];
+  vis.forEach((l, i) => {
+    const a = ease((t - l.at) / .14), ly = oy + (i + 1) * lh + (1 - a) * 5, p = paint(l.s); rowY.push(ly);
+    if (p.mark) { g.save(); g.globalAlpha = .10 * a; g.fillStyle = p.mark; g.fillRect(x + 1, ly - fs * 1.02, w - 2, lh); g.globalAlpha = a; g.fillRect(x + 1, ly - fs * 1.02, 3, lh); g.restore(); }
+    let cx = ox; g.save(); g.globalAlpha = a; g.font = `400 ${fs}px ${MONO}`;
+    for (const [s, col] of p.segs) { g.fillStyle = col; g.fillText(s, cx, ly); cx += g.measureText(s).width; }
+    g.restore();
+  });
+  // callouts: a labelled pill at the right edge of a key line
+  for (const c of (o.callouts || [])) {
+    const i = vis.findIndex(l => c.re.test(l.s)); if (i < 0) continue;
+    const a = ease((t - vis[i].at - (c.delay ?? .5)) / .35); if (a <= 0) continue;
+    const f = `600 15px ${SANS}`, pw = tw(c.label, f) + 34;
+    pill(c.label, x + w - pw - 26 + (1 - a) * 16, rowY[i] - fs * .32, c.color || C.blue, a);
+  }
+  g.restore();
+}
+
+// code editor panel for spotlights
+function codePanel(snip, t, o) {
+  const x = o.x, y = o.y, w = o.w, h = o.h, fs = 16, lh = 27, top = 52;
+  g.save(); g.shadowColor = 'rgba(0,0,0,0.45)'; g.shadowBlur = 50; g.shadowOffsetY = 18; rrect(x, y, w, h, 14); g.fillStyle = C.panel; g.fill(); g.restore();
+  rrect(x, y, w, h, 14); g.strokeStyle = C.line; g.lineWidth = 1; g.stroke(); g.fillStyle = C.line; g.fillRect(x, y + top, w, 1);
+  text(snip.file, x + 28, y + 33, `500 16px ${MONO}`, C.mute); text('line ' + snip.line, x + w - 28, y + 33, `500 15px ${SANS}`, C.dim, 'right');
+  g.save(); g.beginPath(); g.rect(x, y + top + 1, w, h - top - 1); g.clip();
+  const lines = markComments(snip.lines), n = lines.length, oy = y + top + 34 + Math.max(0, (h - top - 40 - n * lh) / 2 - 8);
+  lines.forEach((l, i) => {
+    const a = ease((t - .25 - i * .045) / .35), ly = oy + i * lh + fs;
+    const hl = (o.hl || []).some(re => re.test(String(l)));
+    if (hl) { const ha = ease((t - (o.hlAt ?? 1.6)) / .4); g.save(); g.globalAlpha = .13 * ha; g.fillStyle = C.blue; g.fillRect(x + 1, ly - fs - 3, w - 2, lh); g.globalAlpha = ha; g.fillRect(x + 1, ly - fs - 3, 3, lh); g.restore(); }
+    text(String(snip.line + i).padStart(3, ' '), x + 46, ly, `400 15px ${MONO}`, '#3A4452', 'right', a);
+    let cx = x + 64; g.save(); g.globalAlpha = a; g.font = `400 ${fs}px ${MONO}`;
+    for (const [s, col] of paintC(l)) { g.fillStyle = col; g.fillText(s, cx, ly); cx += g.measureText(s).width; }
+    g.restore();
+  });
+  g.restore();
+}
+
+// left caption column: chapter number, title, body sentences switching over time
+function caption(seg, t, x, y, w) {
+  const fadeIn = ease((t - .15) / .5);
+  text(seg.num, x + 22, y, `600 18px ${SANS}`, C.blue, 'left', fadeIn, 3);
+  block(x, y - 13, 12, C.blue, fadeIn);
+  const tl = wrap(seg.title, `600 44px ${SANS}`, w);
+  tl.forEach((l, i) => text(l, x, y + 70 + i * 54 + (1 - fadeIn) * 10, `600 44px ${SANS}`, C.ink, 'left', fadeIn, -.5));
+  const by = y + 70 + tl.length * 54 + 34;
+  const cur = seg.caps.filter(c => c.at <= t); const c = cur[cur.length - 1]; if (!c) return;
+  const prev = cur.length > 1 ? cur[cur.length - 2] : null, a = ease((t - c.at) / .45);
+  if (prev && a < 1) wrap(prev.text, `400 27px ${SANS}`, w).forEach((l, i) => text(l, x, by - a * 8 + i * 40, `400 27px ${SANS}`, C.soft, 'left', 1 - a));
+  wrap(c.text, `400 27px ${SANS}`, w).forEach((l, i) => text(l, x, by + (1 - a) * 8 + i * 40, `400 27px ${SANS}`, C.soft, 'left', a));
+}
+
+// bottom progress rail with chapter ticks
+function rail(T, total, chapters, a) {
+  const x = 120, y = H - 64, w = W - 240;
+  g.save(); g.globalAlpha = a;
+  g.fillStyle = C.line; g.fillRect(x, y, w, 2);
+  g.fillStyle = C.blue; g.fillRect(x, y, w * clamp(T / total, 0, 1), 2);
+  chapters.forEach(c => { const cx = x + w * c.t / total, on = T >= c.t; g.fillStyle = on ? C.blue : C.dim; g.fillRect(cx - 1, y - 5, 2, 12);
+    text(c.label, cx + 8, y + 26, `500 14px ${SANS}`, on ? C.mute : C.dim, 'left', 1, 1); });
+  g.restore();
+}
+
+// ---------- transitions ----------
+// A panel sweeps across (blue leading edge, the block from the logo), holds briefly on a
+// chapter card, and sweeps out. The scene cut happens while the screen is covered.
+const TR_IN = .42, TR_HOLD = .5, TR_OUT = .42;
+function wipe(T, b, card) {
+  const t0 = b - TR_IN - TR_HOLD / 2, t = T - t0; if (t < 0 || t > TR_IN + TR_HOLD + TR_OUT) return;
+  let L, R;
+  if (t < TR_IN) { const p = inout(t / TR_IN); L = W * (1 - p); R = W; }
+  else if (t < TR_IN + TR_HOLD) { L = 0; R = W; }
+  else { const p = inout((t - TR_IN - TR_HOLD) / TR_OUT); L = 0; R = W * (1 - p); }
+  g.fillStyle = '#0E131A'; g.fillRect(L, 0, R - L, H);
+  const edge = t < TR_IN ? L : R; g.fillStyle = C.blue; g.fillRect(t < TR_IN ? edge : edge - 6, 0, 6, H);
+  if (card) {
+    const ca = t < TR_IN ? ease((t - TR_IN * .6) / (TR_IN * .4)) : t < TR_IN + TR_HOLD ? 1 : 1 - ease((t - TR_IN - TR_HOLD) / (TR_OUT * .5));
+    g.save(); g.beginPath(); g.rect(L, 0, R - L, H); g.clip();
+    block(W / 2 - 230, H / 2 - 46, 14, C.blue, ca);
+    text(card.num, W / 2 - 206, H / 2 - 33, `600 18px ${SANS}`, C.blue, 'left', ca, 4);
+    text(card.title, W / 2 - 230, H / 2 + 22, `600 46px ${SANS}`, C.ink, 'left', ca, -.5);
+    g.restore();
+  }
+}
+
+// ---------- scenes ----------
+let D, MARK, WORD;
+function build() {
+  const segs = [];
+  const add = (dur, draw, extra = {}) => { segs.push({ dur, draw, ...extra }); };
+  const L = { x: 120, w: 500 }, TERM = { x: 690, y: 150, w: 1110, h: 790 };
+
+  // 0. cold open: OTA install excerpt (scene 7)
+  const s7 = D.scene7, i0 = s7.findIndex(r => /decrypting on vcrypto/.test(r.s)), i1 = s7.findIndex(r => /installed\.img$/.test(r.s));
+  const hookRows = s7.slice(i0, i1 + 1).filter(r => !/vcrypto-supervise|reclaimed|^sealed|^authenticated/.test(r.s));
+  const hook = timed(hookRows, { start: 2.4, step: .55, pauses: [[/^>>>/, .8], [/installed\.img/, .7]] });
+  const hookEnd = hook[hook.length - 1].at + 2.6;
+  add(hookEnd, t => {
+    const k = hook.findIndex(l => /SEGV/.test(l.s)), kEnd = hook.length - 1;
+    // slow push-in on the terminal during the cold open
+    const z = 1 + .035 * ease(t / hookEnd); g.save(); g.translate(W / 2, 495); g.scale(z, z); g.translate(-W / 2, -495);
+    terminal(hook, t, { x: 360, y: 150, w: 1200, h: 690, fs: 24, cmd: 'vcota install ota.keys update.sealed installed.img',
+      callouts: [{ re: /SEGV/, label: 'driver killed', color: C.warn, delay: .2 }, { re: /KILL/, label: 'killed again', color: C.warn, delay: .2 }, { re: /installed\.img/, label: 'install complete', color: C.pass, delay: .3 }] });
+    g.restore();
+    const phase = t < hook[k].at ? 0 : t < hook[kEnd].at ? 1 : 2, starts = [.4, hook[k].at, hook[kEnd].at];
+    const capts = ['An over-the-air update, decrypted by a crypto device.', 'We kill the crypto driver. Twice. Mid-install.', 'The update completes. The application never noticed.'];
+    text(capts[phase], W / 2, 935, `500 34px ${SANS}`, C.ink, 'center', ease((t - starts[phase]) / .4));
+  }, { label: 'Hook' });
+
+  // 1. title
+  add(5, t => {
+    const a = inout(t / 1.0);
+    if (WORD) { const ww = 640, wh = ww * WORD.height / WORD.width; g.save(); g.globalAlpha = a; g.drawImage(WORD, W / 2 - ww / 2, 390 - wh / 2 + (1 - a) * 14, ww, wh); g.restore(); }
+    else text('vcrypto', W / 2, 420, `700 120px ${SANS}`, C.ink, 'center', a);
+    const la = ease((t - .7) / .7); g.fillStyle = C.line; g.fillRect(W / 2 - 300 * la, 532, 600 * la, 1);
+    text('A virtio-crypto driver and qcrypto plugin for QNX OS 8.0', W / 2, 600, `400 34px ${SANS}`, C.soft, 'center', ease((t - .6) / .8));
+    text('QNX GLOBAL HACKATHON 2026  ·  LOW-LEVEL SOFTWARE', W / 2, 668, `600 17px ${SANS}`, C.mute, 'center', ease((t - 1.0) / .8), 3);
+  }, { label: 'Intro', noWipe: true });
+
+  // 2. context diagram
+  add(12.5, t => {
+    const boxes = [['Application', 'unchanged'], ['qcrypto', 'QNX crypto API'], ['vcrypto plugin', 'tag "hw"'], ['devc-vcrypto', 'resource manager'], ['virtio-crypto', 'device']];
+    const bw = 262, gap = 62, total = boxes.length * bw + (boxes.length - 1) * gap, bx = (W - total) / 2, by = 470, bh = 116;
+    text('THE GAP', 142, 190, `600 18px ${SANS}`, C.blue, 'left', ease(t / .5), 3); block(120, 177, 12, C.blue, ease(t / .5));
+    text('Cars now run several operating systems as virtual machines on one chip.', 120, 262, `500 40px ${SANS}`, C.ink, 'left', ease((t - .2) / .6));
+    text('virtio-crypto is the standard way to give a VM crypto hardware. QNX OS 8.0 had no driver for it.', 120, 316, `400 31px ${SANS}`, C.soft, 'left', ease((t - 1.6) / .6));
+    const zA = ease((t - 3) / .6);
+    g.save(); g.globalAlpha = zA; g.setLineDash([4, 6]); g.strokeStyle = C.line; g.lineWidth = 1.5;
+    const ux = bx - 24, uw = 4 * bw + 3 * gap + 48; rrect(ux, by - 64, uw, bh + 128, 16); g.stroke(); g.setLineDash([]); g.restore();
+    text('QNX USER SPACE', ux + 20, by - 76, `600 15px ${SANS}`, C.mute, 'left', zA, 2.5);
+    text('HARDWARE / HYPERVISOR', bx + 4 * (bw + gap), by - 76, `600 15px ${SANS}`, C.mute, 'left', zA, 2.5);
+    boxes.forEach(([n, sub], i) => {
+      const a = ease((t - 3.4 - i * .4) / .5), x = bx + i * (bw + gap), hl = i === 2 || i === 3;
+      g.save(); g.globalAlpha = a; rrect(x, by + (1 - a) * 12, bw, bh, 12);
+      g.fillStyle = hl ? 'rgba(61,123,255,0.10)' : C.panel; g.fill(); g.strokeStyle = hl ? C.blue : C.line; g.lineWidth = hl ? 2 : 1.2; g.stroke(); g.restore();
+      text(n, x + bw / 2, by + 52 + (1 - a) * 12, `600 27px ${SANS}`, C.ink, 'center', a);
+      text(sub, x + bw / 2, by + 86 + (1 - a) * 12, `400 19px ${SANS}`, C.mute, 'center', a);
+      if (i) { const aa = ease((t - 3.4 - i * .4 + .1) / .4), x0 = x - gap + 10, x1 = x - 12, yy = by + bh / 2;
+        g.save(); g.globalAlpha = aa; g.strokeStyle = C.dim; g.lineWidth = 2; g.beginPath(); g.moveTo(x0, yy); g.lineTo(x0 + (x1 - x0) * aa, yy); g.stroke();
+        g.fillStyle = C.dim; g.beginPath(); g.moveTo(x1, yy); g.lineTo(x1 - 9, yy - 6); g.lineTo(x1 - 9, yy + 6); g.fill(); g.restore(); }
+    });
+    // the block travels the request path, like the logo's block riding the v
+    if (t > 6.2) { const p = ((t - 6.2) % 2.6) / 2.6, px = bx + bw / 2 + inout(p) * (4 * (bw + gap)); block(px - 7, by + bh + 34, 14, C.blue, Math.sin(p * Math.PI)); }
+    const na = ease((t - 5.6) / .6);
+    g.save(); g.globalAlpha = na; g.fillStyle = C.blue; g.fillRect(bx + 2 * (bw + gap), by + bh + 70, (2 * bw + gap) * na, 2); g.restore();
+    text('New in this project', bx + 2 * (bw + gap), by + bh + 98, `500 21px ${SANS}`, C.blue, 'left', na);
+    text('Apps keep the standard qcrypto API. One line in qcrypto.conf moves them onto the device.', 120, 860, `400 27px ${SANS}`, C.soft, 'left', ease((t - 8) / .6));
+  }, { label: 'Context', chapter: true, card: { num: 'THE GAP', title: 'Hardware crypto for QNX guests' } });
+
+  // terminal chapters
+  const chap = (num, title, key, cmd, caps, opt = {}) => {
+    const lines = timed(D[key], opt); const end = lines.length ? lines[lines.length - 1].at : 2;
+    const dur = Math.max(opt.minDur || 0, end + (opt.hold ?? 4));
+    const C2 = caps.map(c => ({ text: c[1], at: typeof c[0] === 'number' ? c[0] : (lines.find(l => c[0].test(l.s)) || { at: 0 }).at }));
+    add(dur, t => { caption({ num, title, caps: C2 }, t, L.x, 220, L.w); terminal(lines, t, { ...TERM, cmd, fs: opt.fs, callouts: opt.callouts, title: opt.title }); },
+      { label: opt.label, chapter: true, card: { num, title } });
+  };
+  chap('01', 'The device is found, the driver attaches', 'scene1', 'scripts/demo.sh 1', [
+    [.6, 'devc-vcrypto is a user-space resource manager: PCI discovery, DMA queues, an interrupt thread.'],
+    [/crw-rw/, 'After start-up it drops root. The device node is 0660, owned by an unprivileged user.'],
+    [/^devc-vcrypto:/, 'Completions are interrupt-driven. The status page is plain read() on /dev/vcrypto.']],
+    { label: 'Driver', fs: 20, step: .14, pauses: [[/^QNX /, .3], [/^crw/, 2.2], [/^devc-vcrypto:/, 2.2]], hold: 3.5,
+      callouts: [{ re: /1af4\/1054/, label: 'virtio-crypto' }, { re: /^crw/, label: 'mode 0660, uid 100' }, { re: /^completions/, label: 'no busy-waiting', color: C.pass }] });
+  chap('02', 'Byte-exact with OpenSSL', 'scene2', 'scripts/demo.sh 2', [
+    [.6, 'Official NIST SP 800-38A test vectors first.'],
+    [/aes-128-ecb/, 'Then random requests: every result from the device is compared with OpenSSL.']],
+    { label: 'Correctness', fs: 20, step: .28, pauses: [[/^KAT/, .5], [/aes-128-ecb/, 1.4], [/^cross-check/, .5]], hold: 3,
+      callouts: [{ re: /^KAT/, label: 'NIST vectors', color: C.pass }, { re: /^cross-check/, label: 'device == OpenSSL', color: C.pass }] });
+  chap('03', 'Applications do not change', 'scene3', 'scripts/demo.sh 3', [
+    [.6, 'Programs use the standard QNX qcrypto API.'],
+    [/tag "hw"/, 'A tag in qcrypto.conf decides: "hw" goes to the device, everything else to software.']],
+    { label: 'qcrypto', fs: 19, step: .2, pauses: [[/^tag "hw"/, 2.2], [/^\[PASS\] aes-128-cbc padding=none/, 1.0]], hold: 3,
+      callouts: [{ re: /^vcrypto\s+tags=hw/, label: 'one line of config' }] });
+
+  // under the hood: real code, cut from the sources by build.js
+  const spots = [
+    ['Least privilege', 'After start-up the driver keeps exactly two abilities, I/O and interrupts, locks them, and stops being root.', D.code.priv, [/AID_IO|AID_INTERRUPT/, /AID_EOL\);$/]],
+    ['No late DMA', 'A request that times out may still be written by the device later. The driver stops using the device instead of risking it.', D.code.late, [/broken = 1/]],
+    ['Safe retry', 'The plugin reconnects and retries once. That is safe because a failed request changes neither the IV nor the output.', D.code.retry, [/Retrying is safe|changes neither/]],
+  ];
+  const SP = 6.0;
+  add(SP * spots.length, t => {
+    const i = Math.min(spots.length - 1, Math.floor(t / SP)), lt = t - i * SP, [title, body, snip, hl] = spots[i];
+    const a = Math.min(ease(lt / .5), 1 - ease((lt - SP + .45) / .45) * (i < spots.length - 1 ? 1 : 0));
+    text('UNDER THE HOOD', L.x + 22, 220, `600 18px ${SANS}`, C.blue, 'left', 1, 3); block(L.x, 207, 12);
+    for (let k = 0; k < spots.length; k++) { g.fillStyle = k === i ? C.blue : C.line; g.fillRect(L.x + k * 34, 262, 26, 3); }
+    g.save(); g.globalAlpha = a;
+    wrap(title, `600 44px ${SANS}`, L.w).forEach((l, k) => text(l, L.x, 340 + k * 54 + (1 - a) * 10, `600 44px ${SANS}`, C.ink, 'left', 1, -.5));
+    wrap(body, `400 27px ${SANS}`, L.w).forEach((l, k) => text(l, L.x, 420 + k * 40, `400 27px ${SANS}`, C.soft));
+    g.translate((1 - a) * 30, 0); codePanel(snip, lt, { ...TERM, hl, hlAt: 1.4 });
+    g.restore();
+  }, { label: 'Code', chapter: true, card: { num: 'UNDER THE HOOD', title: 'What the code actually does' } });
+
+  chap('04', 'Use case: an OTA update that survives crashes', 'scene7', 'scripts/demo.sh 7', [
+    [.6, 'The update is authenticated first (HMAC-SHA256), then decrypted on the device.'],
+    [/SEGV/, 'Mid-install the driver is killed: first SEGV, then KILL.'],
+    [/exited \(status 139/, 'The supervisor restarts the driver, which reclaims the old device sessions. The plugin reconnects.'],
+    [/^[0-9a-f]{64}\s+update/, 'Both hashes match: the installed image is bit-exact.'],
+    [/REJECTED/, 'One flipped byte, and the update is rejected before anything is written.']],
+    { label: 'OTA', fs: 19, step: .26, pauses: [[/^authenticated/, 1.2], [/^decrypting/, .9], [/MiB decrypted/, .55], [/^>>>/, 1.1], [/^installed/, .5], [/exited \(status 139/, 1.3], [/^[0-9a-f]{64}\s+update/, 2.1], [/^>>> flip|^REJECTED/, 1.4], [/^ls:/, .5]], hold: 3.5,
+      callouts: [{ re: /^authenticated/, label: 'verified first', color: C.pass }, { re: /reclaimed/, label: 'stale session reclaimed' }, { re: /installed\.img$/, label: 'bit-exact', delay: .6 }, { re: /^REJECTED/, label: 'nothing written', color: C.bad }] });
+  chap('05', 'Production start-up with QNX SLM', 'scene8', 'scripts/demo.sh 8', [
+    [.6, 'In a real system, the System Launch and Monitor starts the driver.'],
+    [/round trip\s+50/, 'An application keeps encrypting while the driver is killed twice.'],
+    [/terminated by uncaught signal 11/, 'SLM restarts it every time. 150 of 150 requests succeed.'],
+    [/slmctl stop/, 'An orderly stop destroys the sessions and resets the device.']],
+    { label: 'SLM', fs: 19, step: .16, pauses: [[/^crw/, 1.6], [/round trip\s+50/, 1.3], [/^>>> slay/, 1.0], [/round trip\s+1/, 1.0], [/^150 round/, .8], [/^slm:/, .7], [/^>>> slmctl/, 1.0], [/^ls:/, .6]], hold: 3.5,
+      callouts: [{ re: /<SLM:repair/, label: 'restart policy' }, { re: /^150 round trips/, label: '0 failed', color: C.pass }, { re: /signal 9$/, label: 'restarted by SLM' }] });
+  chap('06', 'Hostile clients, fuzzed', 'scene6', 'scripts/demo.sh 6', [
+    [.6, 'Every client is untrusted: malformed messages, session abuse, combine messages, concurrency. Quotas per fd and per process.'],
+    [/^\[(PASS|FAIL)\] F1/, 'A fuzzer sends random traffic and checks five invariants: no hang, correct results, no restart, no leak, still serving.'],
+    [/^sessions open/, 'Every failure mode is documented with the test that shows it: docs/SAFETY.md.']],
+    { label: 'Robustness', fs: 18, step: .24, pauses: [[/^\[PASS\] S7 /, .6], [/combine message with 16/, 1.2], [/^\[PASS\] C2/, 1.0], [/^\[(PASS|FAIL)\] F1/, 2.0], [/^sessions open/, 1.6]], hold: 3.5,
+      callouts: [{ re: /hog got 64/, label: 'quota holds' }, { re: /4000 parts rejected/, label: 'driver alive', color: C.pass }, { re: /^summary: 5 pass/, label: '100 000 fuzzed messages', color: C.pass }] });
+
+  chap('07', 'The same driver on Arm', 'scenearm', 'scripts/demo-aarch64.sh 1 2', [
+    [.6, 'QNX OS 8.0 for AArch64 on the QEMU virt machine. There is no PCI here: the device sits on virtio-mmio.'],
+    [/^virtio-mmio/, 'Only the transport layer changes. Start-up, least privilege and interrupts are the same code.'],
+    [/^KAT/, 'Same checks, same results. All demo scenes and one million fuzzed messages pass on Arm too.']],
+    { label: 'AArch64', title: 'QNX OS 8.0  ·  aarch64le (QEMU virt)', fs: 19, step: .16, pauses: [[/aarch64le$/, 1.4], [/^crw/, 1.0], [/^virtio-mmio/, 2.0], [/^\[PASS\] F\.2\.5/, .8], [/^cross-check/, .6]], hold: 3,
+      callouts: [{ re: /aarch64le$/, label: 'Arm, 64-bit' }, { re: /^virtio-mmio/, label: 'no PCI needed' }, { re: /^cross-check/, label: 'device == OpenSSL', color: C.pass }] });
+
+  // outro
+  add(9.5, t => {
+    const a = ease(t / .8);
+    if (WORD) { const ww = 380, wh = ww * WORD.height / WORD.width; g.save(); g.globalAlpha = a; g.drawImage(WORD, 120, 215 - wh / 2, ww, wh); g.restore(); }
+    text('Open source  ·  Apache-2.0  ·  QNX OS 8.0', 120, 330, `400 28px ${SANS}`, C.soft, 'left', a);
+    const items = [['Shipped', 'virtio-crypto driver for x86_64 (PCI) and AArch64 (virtio-mmio), qcrypto plugin, crash recovery, SLM start-up, failure-mode analysis, fuzzer.'],
+      ['Next', 'QNX Hypervisor guests with device-tree discovery, SMMU isolation, AES-GCM, and key handles so keys never leave the secure element.']];
+    items.forEach(([h, b], i) => { const aa = ease((t - .8 - i * .7) / .6), yy = 470 + i * 170;
+      g.save(); g.globalAlpha *= aa; g.fillStyle = i ? C.dim : C.blue; g.fillRect(120, yy - 30, 3, 120); g.restore();
+      text(h.toUpperCase(), 150, yy, `600 17px ${SANS}`, i ? C.mute : C.blue, 'left', aa, 3);
+      wrap(b, `400 32px ${SANS}`, 1300).forEach((l, k) => text(l, 150, yy + 50 + k * 44, `400 32px ${SANS}`, C.ink, 'left', aa)); });
+    text('Tested on QEMU, x86_64 and AArch64. Build: make && scripts/dev.sh deploy', 120, 930, `400 22px ${MONO}`, C.mute, 'left', ease((t - 2.4) / .6));
+    if (MARK) { g.save(); g.globalAlpha = ease((t - 1.2) / .8); g.drawImage(MARK, W - 120 - 96, 870, 96, 96); g.restore(); }
+  }, { label: 'Outro', card: { num: 'OPEN SOURCE', title: 'vcrypto' } });
+
+  let t0 = 0; segs.forEach(s => { s.t0 = t0; t0 += s.dur; });
+  return { segs, total: t0 };
+}
+
+function frame(T, TL) {
+  background(T);
+  const i = TL.segs.findIndex(s => T >= s.t0 && T < s.t0 + s.dur), seg = TL.segs[i < 0 ? TL.segs.length - 1 : i], t = T - seg.t0;
+  // hook -> title is a plain dissolve; every other cut hides under a wipe
+  const next = TL.segs[TL.segs.indexOf(seg) + 1];
+  const fadeIn = seg.noWipe ? ease(t / .6) : 1, fadeOut = next && next.noWipe ? 1 - ease((t - seg.dur + .6) / .6) : 1;
+  g.save(); g.globalAlpha = Math.min(fadeIn, fadeOut); seg.draw(t); g.restore();
+  const chs = TL.segs.filter(s => s.chapter), inChap = seg.chapter;
+  if (inChap) rail(T, TL.total, chs.map(s => ({ t: s.t0, label: s.label })), ease(t / .6));
+  for (const s of TL.segs) if (s.t0 > 0 && !s.noWipe && Math.abs(T - s.t0) < 1.2) wipe(T, s.t0, s.card);
+  const k = Math.min(ease(T / .6), ease((TL.total - T) / .9)); if (k < 1) { g.fillStyle = `rgba(0,0,0,${1 - k})`; g.fillRect(0, 0, W, H); }
+}
+
+// ---------- minimal WebM (Matroska) muxer for VP9 ----------
+function ebmlId(id) { const b = []; while (id > 0) { b.unshift(id & 255); id = Math.floor(id / 256); } return b; }
+function vsize(n) { const b = [0x01]; for (let i = 6; i >= 0; i--) b.push(Math.floor(n / Math.pow(256, i)) & 255); return b; }
+function uint(n) { const b = []; do { b.unshift(n & 255); n = Math.floor(n / 256); } while (n > 0); return b; }
+function el(id, payload) { const p = payload instanceof Uint8Array ? payload : new Uint8Array(payload); const h = [...ebmlId(id), ...vsize(p.length)]; const o = new Uint8Array(h.length + p.length); o.set(h); o.set(p, h.length); return o; }
+function cat(parts) { const n = parts.reduce((a, p) => a + p.length, 0), o = new Uint8Array(n); let k = 0; for (const p of parts) { o.set(p, k); k += p.length; } return o; }
+const str = s => new TextEncoder().encode(s);
+function f64(x) { const b = new Uint8Array(8); new DataView(b.buffer).setFloat64(0, x); return b; }
+function muxWebM(chunks, w, h, durMs) {
+  const header = el(0x1A45DFA3, cat([el(0x4286, uint(1)), el(0x42F7, uint(1)), el(0x42F2, uint(4)), el(0x42F3, uint(8)), el(0x4282, str('webm')), el(0x4287, uint(4)), el(0x4285, uint(2))]));
+  const info = el(0x1549A966, cat([el(0x2AD7B1, uint(1000000)), el(0x4D80, str('vcrypto-video')), el(0x5741, str('vcrypto-video')), el(0x4489, f64(durMs))]));
+  const tracks = el(0x1654AE6B, el(0xAE, cat([el(0xD7, uint(1)), el(0x73C5, uint(1)), el(0x83, uint(1)), el(0x86, str('V_VP9')), el(0x23E383, uint(Math.round(1e9 / FPS))),
+    el(0xE0, cat([el(0xB0, uint(w)), el(0xBA, uint(h))]))])));
+  const clusters = []; let cur = null, base = 0;
+  const flush = () => { if (cur) clusters.push({ ms: base, bytes: el(0x1F43B675, cat([el(0xE7, uint(base)), ...cur])) }); };
+  for (const c of chunks) {
+    const ms = Math.round(c.ts / 1000);
+    if (!cur || (c.key && cur.length) || ms - base > 30000) { flush(); cur = []; base = ms; }
+    const rel = ms - base, blk = new Uint8Array(4 + c.data.length); blk[0] = 0x81; blk[1] = (rel >> 8) & 255; blk[2] = rel & 255; blk[3] = c.key ? 0x80 : 0; blk.set(c.data, 4);
+    cur.push(el(0xA3, blk));
+  }
+  flush();
+  // Cues (seek index) before the clusters; fixed 8-byte integers keep its size independent of the offsets
+  const u8 = n => { const b = new Uint8Array(8); for (let i = 7; i >= 0; i--) { b[i] = n & 255; n = Math.floor(n / 256); } return b; };
+  const cues = offs => el(0x1C53BB6B, cat(clusters.map((c, i) => el(0xBB, cat([el(0xB3, u8(c.ms)), el(0xB7, cat([el(0xF7, uint(1)), el(0xF1, u8(offs[i]))]))])))));
+  // SeekHead first, so demuxers find the Cues (FFmpeg seeks blindly without it)
+  const seekHead = (pi, pt, pc) => el(0x114D9B74, cat([[0x1549A966, pi], [0x1654AE6B, pt], [0x1C53BB6B, pc]].map(([id, p]) => el(0x4DBB, cat([el(0x53AB, ebmlId(id)), el(0x53AC, u8(p))])))));
+  const sh = seekHead(0, 0, 0).length, cueLen = cues(clusters.map(() => 0)).length;
+  const lead = sh + info.length + tracks.length + cueLen, offs = []; let o = lead;
+  for (const c of clusters) { offs.push(o); o += c.bytes.length; }
+  return cat([header, el(0x18538067, cat([seekHead(sh, sh + info.length, sh + info.length + tracks.length), info, tracks, cues(offs), ...clusters.map(c => c.bytes)]))]);
+}
+
+// ---------- main ----------
+(async () => {
+  try {
+    D = await (await fetch('/data.json')).json();
+    [MARK, WORD] = await Promise.all([img('/mark.svg'), img('/wordmark-light.svg')]);
+    await document.fonts.load(`600 40px ${SANS}`); await document.fonts.load(`400 20px ${MONO}`);
+    const TL = build();
+    if (P.has('still')) { frame(parseFloat(P.get('still')), TL); if (P.get('still') === '0') log(TL.segs.map(s => s.label + ' ' + s.dur.toFixed(1)).join(', ') + ' = ' + TL.total.toFixed(1)); return; }
+    if (!P.has('render')) { const t0 = performance.now(); const loop = () => { frame(((performance.now() - t0) / 1000) % TL.total, TL); requestAnimationFrame(loop); }; loop(); return; }
+    const n = Math.ceil(TL.total * FPS); log(`rendering ${n} frames (${TL.total.toFixed(1)} s)`);
+    const chunks = [];
+    const enc = new VideoEncoder({ output: (c) => { const d = new Uint8Array(c.byteLength); c.copyTo(d); chunks.push({ ts: c.timestamp, key: c.type === 'key', data: d }); }, error: e => log('FATAL encoder ' + e) });
+    const cfg = { codec: 'vp09.00.40.08', width: W, height: H, bitrate: 8e6, bitrateMode: 'variable', framerate: FPS, latencyMode: 'realtime' };
+    const sup = await VideoEncoder.isConfigSupported(cfg); if (!sup.supported) return log('FATAL vp9 not supported');
+    enc.configure(cfg);
+    for (let i = 0; i < n; i++) {
+      frame(i / FPS, TL);
+      const vf = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+      enc.encode(vf, { keyFrame: i % (FPS * 2) === 0 }); vf.close();
+      while (enc.encodeQueueSize > 6) await new Promise(r => setTimeout(r, 2));
+      if (i % 900 === 0) log(`frame ${i}/${n}`);
+    }
+    await enc.flush();
+    const webm = muxWebM(chunks, W, H, TL.total * 1000);
+    await fetch('/upload?name=' + encodeURIComponent(P.get('name') || 'vcrypto-demo.webm'), { method: 'POST', body: webm });
+  } catch (e) { log('FATAL ' + (e && e.stack || e)); }
+})();
+</script></body></html>

@@ -1,5 +1,6 @@
 /*
- * virtio_pci.c - virtio 1.x modern PCI transport for QNX 8.0 (libpci + pci-server)
+ * virtio_pci.c - virtio 1.x transports for QNX 8.0: modern PCI (libpci + pci-server)
+ *                and virtio-mmio (device-tree platforms such as QEMU virt on AArch64)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -25,7 +26,12 @@ int dma_alloc(dmabuf_t *b, size_t size)
 {
     size = (size + 4095u) & ~(size_t)4095u;
     /* MAP_PHYS|MAP_ANON gives physically contiguous RAM (needs PROCMGR_AID_MEM_PHYS) */
-    void *va = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PHYS | MAP_ANON | MAP_SHARED, NOFD, 0);
+#if defined(__x86_64__)
+    const int prot = PROT_READ | PROT_WRITE;                   /* PCI DMA is cache-coherent on x86 */
+#else
+    const int prot = PROT_READ | PROT_WRITE | PROT_NOCACHE;    /* no snooping guarantee: uncached */
+#endif
+    void *va = mmap(NULL, size, prot, MAP_PHYS | MAP_ANON | MAP_SHARED, NOFD, 0);
     if (va == MAP_FAILED) {
         return errno;
     }
@@ -100,6 +106,7 @@ int virtio_pci_find(virtio_pci_t *vp, uint16_t did, unsigned idx)
     /* Walk the PCI capability list looking for virtio vendor capabilities (4.1.4) */
     uint8_t ptr = 0;
     pci_device_cfg_rd8(vp->bdf, PCI_CAP_PTR, &ptr);
+    ptr &= 0xfcu;                               /* the low two bits are reserved */
     int guard = 48;
     while (ptr != 0 && guard-- > 0) {
         uint8_t id, next, cfg_type, bar;
@@ -120,6 +127,7 @@ int virtio_pci_find(virtio_pci_t *vp, uint16_t did, unsigned idx)
                 case VIRTIO_PCI_CAP_NOTIFY_CFG:
                     if (!vp->notify_base) {
                         vp->notify_base = base + off;
+                        vp->notify_len = len;
                         pci_device_cfg_rd32(vp->bdf, ptr + 16, &vp->notify_mult);
                     }
                     break;
@@ -134,7 +142,7 @@ int virtio_pci_find(virtio_pci_t *vp, uint16_t did, unsigned idx)
                 }
             }
         }
-        ptr = next;
+        ptr = (uint8_t)(next & 0xfcu);
     }
     if (!vp->common || !vp->notify_base || !vp->isr || !vp->devcfg) {
         log_err("device lacks required virtio PCI capabilities");
@@ -156,18 +164,143 @@ int virtio_pci_find(virtio_pci_t *vp, uint16_t did, unsigned idx)
     return EOK;
 }
 
-void virtio_pci_reset(virtio_pci_t *vp)
+/* ---- virtio-mmio transport (virtio 1.2, 4.2) ---------------------------- */
+
+#define MR(vp, off)     ((vp)->mmio[(off) / 4u])    /* 32-bit register access only */
+
+int virtio_mmio_find(virtio_pci_t *vp, uint16_t did, unsigned idx, const virtio_mmio_window_t *w)
 {
-    vp->common->device_status = 0;
-    for (int i = 0; i < 1000 && vp->common->device_status != 0; i++) {
+    memset(vp, 0, sizeof(*vp));
+    vp->irq = -1;
+    vp->bdf = PCI_BDF_NONE;
+    const uint32_t want = (uint32_t)did - 0x1040u;      /* PCI 0x1040+id -> virtio device id */
+    size_t len = ((size_t)w->count * w->stride + 4095u) & ~(size_t)4095u;
+    uint64_t pa0 = w->base & ~(uint64_t)4095u;
+    len += (size_t)(w->base - pa0);
+    void *map = mmap_device_memory(NULL, len, PROT_READ | PROT_WRITE | PROT_NOCACHE, 0, pa0);
+    if (map == MAP_FAILED) {
+        log_err("cannot map virtio-mmio window 0x%llx: %s", (unsigned long long)w->base, strerror(errno));
+        return errno;
+    }
+    unsigned seen = 0;
+    for (unsigned slot = 0; slot < w->count; slot++) {
+        volatile uint32_t *r = (volatile uint32_t *)((uint8_t *)map + (w->base - pa0) + (size_t)slot * w->stride);
+        if (r[VIRTIO_MMIO_MAGIC / 4] != VIRTIO_MMIO_MAGIC_VALUE || r[VIRTIO_MMIO_DEVICE_ID / 4] != want) {
+            continue;       /* not virtio, empty slot (id 0) or another device type */
+        }
+        if (seen++ != idx) {
+            continue;
+        }
+        uint32_t ver = r[VIRTIO_MMIO_VERSION / 4];
+        if (ver != 2) {
+            log_err("virtio-mmio slot %u is version %u; only version 2 (virtio 1.x) is supported"
+                    " (QEMU: -global virtio-mmio.force-legacy=false)", slot, ver);
+            munmap_device_memory(map, len);
+            return ENOTSUP;
+        }
+        vp->mmio = r;
+        vp->mmio_pa = w->base + (uint64_t)slot * w->stride;
+        vp->mmio_map = map;
+        vp->mmio_map_size = len;
+        vp->devcfg = (volatile uint8_t *)r + VIRTIO_MMIO_CONFIG;
+        vp->irq = (w->irq0 >= 0) ? w->irq0 + (int)slot : -1;
+        log_info("virtio-mmio slot %u at 0x%llx, irq %d", slot, (unsigned long long)vp->mmio_pa, vp->irq);
+        return EOK;
+    }
+    munmap_device_memory(map, len);
+    return ENODEV;
+}
+
+static uint8_t get_status(virtio_pci_t *vp)
+{
+    return vp->mmio ? (uint8_t)MR(vp, VIRTIO_MMIO_STATUS) : vp->common->device_status;
+}
+
+static void set_status(virtio_pci_t *vp, uint8_t s)
+{
+    if (vp->mmio) MR(vp, VIRTIO_MMIO_STATUS) = s;
+    else vp->common->device_status = s;
+}
+
+uint32_t virtio_isr_ack(virtio_pci_t *vp)
+{
+    if (vp->mmio) {
+        uint32_t s = MR(vp, VIRTIO_MMIO_INT_STATUS);
+        MR(vp, VIRTIO_MMIO_INT_ACK) = s;            /* mmio needs an explicit ack */
+        return s;
+    }
+    return *vp->isr;                                /* PCI: reading clears it */
+}
+
+uint32_t virtio_config_generation(virtio_pci_t *vp)
+{
+    return vp->mmio ? MR(vp, VIRTIO_MMIO_CONFIG_GEN) : vp->common->config_generation;
+}
+
+volatile uint8_t *virtio_devcfg(virtio_pci_t *vp)
+{
+    return vp->devcfg;
+}
+
+void virtio_set_failed(virtio_pci_t *vp)
+{
+    if (vp->mmio || vp->common) set_status(vp, (uint8_t)(get_status(vp) | VIRTIO_STATUS_FAILED));
+}
+
+static int mmio_init(virtio_pci_t *vp, uint64_t want, uint64_t *got)
+{
+    if (virtio_pci_reset(vp) != EOK) {
+        log_err("device did not complete reset");
+        return EIO;
+    }
+    set_status(vp, VIRTIO_STATUS_ACKNOWLEDGE);
+    set_status(vp, VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER);
+    MR(vp, VIRTIO_MMIO_DEV_FEATURES_SEL) = 0;
+    uint64_t dev = MR(vp, VIRTIO_MMIO_DEV_FEATURES);
+    MR(vp, VIRTIO_MMIO_DEV_FEATURES_SEL) = 1;
+    dev |= (uint64_t)MR(vp, VIRTIO_MMIO_DEV_FEATURES) << 32;
+    uint64_t drv = dev & (want | (1ull << VIRTIO_F_VERSION_1));
+    if (!(drv & (1ull << VIRTIO_F_VERSION_1))) {
+        log_err("device does not offer VIRTIO_F_VERSION_1");
+        virtio_set_failed(vp);
+        return ENOTSUP;
+    }
+    MR(vp, VIRTIO_MMIO_DRV_FEATURES_SEL) = 0;
+    MR(vp, VIRTIO_MMIO_DRV_FEATURES) = (uint32_t)drv;
+    MR(vp, VIRTIO_MMIO_DRV_FEATURES_SEL) = 1;
+    MR(vp, VIRTIO_MMIO_DRV_FEATURES) = (uint32_t)(drv >> 32);
+    set_status(vp, (uint8_t)(get_status(vp) | VIRTIO_STATUS_FEATURES_OK));
+    if (!(get_status(vp) & VIRTIO_STATUS_FEATURES_OK)) {
+        log_err("device rejected features 0x%llx", (unsigned long long)drv);
+        virtio_set_failed(vp);
+        return ENOTSUP;
+    }
+    if (got) *got = drv;
+    return EOK;
+}
+
+/* ---- transport-neutral entry points ------------------------------------ */
+
+int virtio_pci_reset(virtio_pci_t *vp)
+{
+    set_status(vp, 0);
+    for (int i = 0; i < 1000; i++) {            /* up to 100 ms */
+        if (get_status(vp) == 0) return EOK;
         usleep(100);
     }
+    return ETIMEDOUT;
 }
 
 int virtio_pci_init(virtio_pci_t *vp, uint64_t want, uint64_t *got)
 {
+    if (vp->mmio) {
+        return mmio_init(vp, want, got);
+    }
     struct virtio_pci_common_cfg *c = vp->common;
-    virtio_pci_reset(vp);
+    if (virtio_pci_reset(vp) != EOK) {
+        log_err("device did not complete reset");
+        return EIO;
+    }
     c->device_status = VIRTIO_STATUS_ACKNOWLEDGE;
     c->device_status = VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER;
 
@@ -202,15 +335,25 @@ int virtio_pci_setup_queue(virtio_pci_t *vp, uint16_t qidx, virtqueue_t *vq, uin
 {
     struct virtio_pci_common_cfg *c = vp->common;
     memset(vq, 0, sizeof(*vq));
-    c->queue_select = qidx;
-    uint16_t size = c->queue_size;
+    uint16_t size;
+    if (vp->mmio) {
+        MR(vp, VIRTIO_MMIO_QUEUE_SEL) = qidx;
+        if (MR(vp, VIRTIO_MMIO_QUEUE_READY) != 0) {
+            return EBUSY;
+        }
+        uint32_t max = MR(vp, VIRTIO_MMIO_QUEUE_NUM_MAX);
+        size = (uint16_t)(max > 0xffffu ? 0xffffu : max);
+    } else {
+        c->queue_select = qidx;
+        size = c->queue_size;
+    }
     if (size == 0) {
         return ENOENT;
     }
     if (size > maxsize) {
         size = maxsize;     /* any value <= device max is allowed for split queues... */
         while (size & (size - 1)) size &= (uint16_t)(size - 1);  /* ...keep it a power of 2 */
-        c->queue_size = size;
+        if (!vp->mmio) c->queue_size = size;
     }
     size_t desc_sz  = 16u * size;
     size_t avail_sz = 6u + 2u * size;
@@ -235,6 +378,19 @@ int virtio_pci_setup_queue(virtio_pci_t *vp, uint16_t qidx, virtqueue_t *vq, uin
     vq->used_idx    = vq->used_flags + 1;
     vq->used_ring   = (struct vring_used_elem *)(b + used_off + 4);
 
+    if (vp->mmio) {
+        MR(vp, VIRTIO_MMIO_QUEUE_NUM)     = size;   /* mmio: the driver always sets the size */
+        MR(vp, VIRTIO_MMIO_QUEUE_DESC_LO) = (uint32_t)m.pa;
+        MR(vp, VIRTIO_MMIO_QUEUE_DESC_HI) = (uint32_t)(m.pa >> 32);
+        MR(vp, VIRTIO_MMIO_QUEUE_DRV_LO)  = (uint32_t)(m.pa + desc_sz);
+        MR(vp, VIRTIO_MMIO_QUEUE_DRV_HI)  = (uint32_t)((m.pa + desc_sz) >> 32);
+        MR(vp, VIRTIO_MMIO_QUEUE_DEV_LO)  = (uint32_t)(m.pa + used_off);
+        MR(vp, VIRTIO_MMIO_QUEUE_DEV_HI)  = (uint32_t)((m.pa + used_off) >> 32);
+        vq->notify = (volatile uint16_t *)&MR(vp, VIRTIO_MMIO_QUEUE_NOTIFY);
+        vq->notify32 = 1;
+        MR(vp, VIRTIO_MMIO_QUEUE_READY) = 1;
+        return EOK;
+    }
     c->queue_msix_vector = 0xffff;
     c->queue_desc_lo   = (uint32_t)m.pa;
     c->queue_desc_hi   = (uint32_t)(m.pa >> 32);
@@ -242,18 +398,31 @@ int virtio_pci_setup_queue(virtio_pci_t *vp, uint16_t qidx, virtqueue_t *vq, uin
     c->queue_driver_hi = (uint32_t)((m.pa + desc_sz) >> 32);
     c->queue_device_lo = (uint32_t)(m.pa + used_off);
     c->queue_device_hi = (uint32_t)((m.pa + used_off) >> 32);
-    vq->notify = (volatile uint16_t *)(vp->notify_base + (size_t)c->queue_notify_off * vp->notify_mult);
+    /* the doorbell must lie inside the notify capability the device described */
+    uint64_t noff = (uint64_t)c->queue_notify_off * vp->notify_mult;
+    if (noff + 2u > vp->notify_len) {
+        dma_free(&m);
+        memset(vq, 0, sizeof(*vq));
+        return EINVAL;
+    }
+    vq->notify = (volatile uint16_t *)(vp->notify_base + noff);
     c->queue_enable = 1;
     return EOK;
 }
 
 void virtio_pci_driver_ok(virtio_pci_t *vp)
 {
-    vp->common->device_status |= VIRTIO_STATUS_DRIVER_OK;
+    set_status(vp, (uint8_t)(get_status(vp) | VIRTIO_STATUS_DRIVER_OK));
 }
 
 void virtio_pci_release(virtio_pci_t *vp)
 {
+    if (vp->mmio) {
+        virtio_pci_reset(vp);               /* the device stops all DMA on reset */
+        munmap_device_memory(vp->mmio_map, vp->mmio_map_size);
+        memset(vp, 0, sizeof(*vp));
+        return;
+    }
     if (vp->common) {
         virtio_pci_reset(vp);
     }
@@ -261,6 +430,11 @@ void virtio_pci_release(virtio_pci_t *vp)
         if (vp->bar_va[i]) munmap_device_memory(vp->bar_va[i], vp->bar_size[i]);
     }
     if (vp->hdl) {
+        /* stop the device from touching memory we are about to free */
+        pci_cmd_t cmd = 0;
+        if (pci_device_read_cmd(vp->bdf, &cmd) == PCI_ERR_OK) {
+            pci_device_write_cmd(vp->hdl, (pci_cmd_t)(cmd & ~PCI_CMD_BUSMASTER), NULL);
+        }
         pci_device_detach(vp->hdl);
     }
     memset(vp, 0, sizeof(*vp));
@@ -287,7 +461,7 @@ int vq_submit(virtqueue_t *vq, const vq_seg_t *segs, unsigned nsegs)
         d->next  = (uint16_t)(i + 1 < nsegs ? i + 1 : 0);
     }
     vq->avail_ring[vq->avail_shadow % vq->size] = 0;   /* head descriptor */
-    __asm__ __volatile__("" ::: "memory");             /* x86: stores are ordered */
+    vio_wmb();                                         /* descriptors before avail idx */
     vq->avail_shadow++;
     *vq->avail_idx = vq->avail_shadow;
     return EOK;
@@ -295,8 +469,9 @@ int vq_submit(virtqueue_t *vq, const vq_seg_t *segs, unsigned nsegs)
 
 void vq_kick(virtqueue_t *vq)
 {
-    __asm__ __volatile__("mfence" ::: "memory");
-    *vq->notify = vq->index;
+    vio_mb();                                          /* avail idx visible before the doorbell */
+    if (vq->notify32) *(volatile uint32_t *)vq->notify = vq->index;
+    else *vq->notify = vq->index;
 }
 
 int vq_poll_used(virtqueue_t *vq, uint32_t *id, uint32_t *len)
@@ -304,7 +479,7 @@ int vq_poll_used(virtqueue_t *vq, uint32_t *id, uint32_t *len)
     if (*vq->used_idx == vq->last_used) {
         return 0;
     }
-    __asm__ __volatile__("" ::: "memory");
+    vio_rmb();                                         /* used idx before used ring / data */
     volatile struct vring_used_elem *e = &vq->used_ring[vq->last_used % vq->size];
     if (id)  *id = e->id;
     if (len) *len = e->len;

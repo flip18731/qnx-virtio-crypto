@@ -1,0 +1,34 @@
+1796935296.161823	
+1796935296.164478	[1;36m=== 1. QNX 8.0 on AArch64: the virtio-crypto device on virtio-mmio, driver attaches (least privilege) ===[0m
+1796935296.986787	QNX localhost 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
+1796935300.234390	crw-rw----  1 100 100 0,   1 2026-12-10 20:41 /dev/vcrypto
+1796935300.270915	     pid name                                                                                    uid 
+1796935300.282546	  978955 ./devc-vcrypto                                                                          100 
+1796935300.318158	devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+1796935300.319109	virtio-mmio    : 0xa003e00 irq 79
+1796935300.319739	device status  : ready
+1796935300.321699	services       : 0x7 (cipher)
+1796935300.322370	cipher algos   : aes-cbc 
+1796935300.323934	max key / req  : 64 bytes / 1048576 bytes
+1796935300.324528	sessions open  : 0
+1796935300.325337	requests       : 0
+1796935300.325998	bytes          : 0
+1796935300.326571	errors         : 0
+1796935300.327220	interrupts     : 253
+1796935300.329413	completions    : 0 by spin-poll, 256 after sleep
+1796935300.329799	uptime         : 3 s
+1796935301.613350	
+1796935301.614331	[1;36m=== 2. Correctness: NIST SP 800-38A vectors + device == OpenSSL ===[0m
+1796935301.715513	[SKIP] F.1.1 ECB-AES128  algorithm not offered by this device
+1796935301.726647	[PASS] F.2.1 CBC-AES128  encrypt ok, decrypt ok
+1796935301.733492	[PASS] F.2.5 CBC-AES256  encrypt ok, decrypt ok
+1796935301.740391	[SKIP] F.5.1 CTR-AES128  algorithm not offered by this device
+1796935301.740765	KAT: 0 failed
+1796935301.815179	[SKIP] aes-128-ecb  not offered by the device
+1796935301.815812	[SKIP] aes-256-ecb  not offered by the device
+1796935302.026931	[PASS] aes-128-cbc  25/25 random requests: device == OpenSSL, decrypt(encrypt(x)) == x
+1796935302.260663	[PASS] aes-192-cbc  25/25 random requests: device == OpenSSL, decrypt(encrypt(x)) == x
+1796935302.448802	[PASS] aes-256-cbc  25/25 random requests: device == OpenSSL, decrypt(encrypt(x)) == x
+1796935302.450121	[SKIP] aes-128-ctr  not offered by the device
+1796935302.451587	[SKIP] aes-256-ctr  not offered by the device
+1796935302.452421	cross-check: 0/75 requests failed

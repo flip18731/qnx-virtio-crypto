@@ -12,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/mman.h>
 #include <sys/neutrino.h>
 #include <sys/procmgr.h>
 #include "vcrypto_hw.h"
@@ -97,8 +98,13 @@ static void *irq_thread(void *arg)
     vcrypto_dev_t *dev = arg;
     struct sigevent ev;
     SIGEV_INTR_INIT(&ev);
-    dev->irq_id = InterruptAttachEvent(dev->vp.irq, &ev, _NTO_INTR_FLAGS_TRK_MSK);
-    if (dev->irq_id == -1) {
+    int id = InterruptAttachEvent(dev->vp.irq, &ev, _NTO_INTR_FLAGS_TRK_MSK);
+    pthread_mutex_lock(&dev->lock);
+    dev->irq_id = id;
+    dev->irq_state = (id == -1) ? -1 : 1;
+    pthread_cond_broadcast(&dev->cond);
+    pthread_mutex_unlock(&dev->lock);
+    if (id == -1) {
         log_err("InterruptAttachEvent(irq %d) failed: %s - falling back to polling",
                 dev->vp.irq, strerror(errno));
         return NULL;
@@ -106,17 +112,25 @@ static void *irq_thread(void *arg)
     log_info("attached to IRQ %d", dev->vp.irq);
     for (;;) {
         if (InterruptWait(0, NULL) == -1) {
-            continue;
+            if (errno == EINTR) continue;
+            /* never spin on a persistent error at FIFO priority: completions
+               are still found by the requester's 1 ms polling fallback */
+            log_err("InterruptWait failed: %s - interrupt thread stops, completions are polled", strerror(errno));
+            return NULL;
         }
-        /* Reading the ISR status register acknowledges the (possibly shared) INTx */
-        uint8_t isr = *dev->vp.isr;
+        pthread_mutex_lock(&dev->lock);
+        if (dev->closing) {                 /* registers are about to be unmapped */
+            pthread_mutex_unlock(&dev->lock);
+            return NULL;
+        }
+        /* Reading (PCI) or acking (mmio) the ISR status clears the level interrupt */
+        uint32_t isr = virtio_isr_ack(&dev->vp);
         InterruptUnmask(dev->vp.irq, dev->irq_id);
         if (isr & 1u) {
-            pthread_mutex_lock(&dev->lock);
             dev->irq_count++;
             pthread_cond_broadcast(&dev->cond);
-            pthread_mutex_unlock(&dev->lock);
         }
+        pthread_mutex_unlock(&dev->lock);
     }
     return NULL;
 }
@@ -124,27 +138,34 @@ static void *irq_thread(void *arg)
 /* Kick the queue and wait (lock held) until the device returns the chain. */
 static int submit_and_wait(vcrypto_dev_t *dev, virtqueue_t *vq, const vq_seg_t *segs, unsigned n)
 {
+    if (dev->broken || dev->closing) return EIO;
     int rc = vq_submit(vq, segs, n);
     if (rc != EOK) return rc;
     vq_kick(vq);
 
     /* Hybrid completion: most requests finish within microseconds of the
        kick, so spin briefly before paying for a sleep/wakeup round trip.
-       Longer requests fall through to the interrupt (or 1 ms poll) path. */
-    for (unsigned spin = 0; spin < 20000; spin++) {
+       Longer requests fall through to the interrupt (or 1 ms poll) path.
+       The spin budget is a command-line option (-s, default 0 = interrupt only). */
+    for (unsigned spin = 0; spin < dev->spin; spin++) {
         if (vq_poll_used(vq, NULL, NULL)) {
             dev->polled++;
             return EOK;
         }
-        __builtin_ia32_pause();
+        cpu_relax();
     }
 
     struct timespec deadline;
     clock_gettime(CLOCK_MONOTONIC, &deadline);
-    deadline.tv_sec += 5;
+    deadline.tv_sec += dev->timeout_ms / 1000;
+    deadline.tv_nsec += (long)(dev->timeout_ms % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000L; }
+    dev->inflight = 1;      /* the lock is dropped while we sleep: keep close() out */
     for (;;) {
         if (vq_poll_used(vq, NULL, NULL)) {
             dev->waited++;
+            dev->inflight = 0;
+            pthread_cond_broadcast(&dev->cond);
             return EOK;
         }
         /* Wait for the interrupt thread; short timeout doubles as a polling fallback */
@@ -152,7 +173,15 @@ static int submit_and_wait(vcrypto_dev_t *dev, virtqueue_t *vq, const vq_seg_t *
         clock_gettime(CLOCK_MONOTONIC, &ts);
         if (ts.tv_sec > deadline.tv_sec ||
             (ts.tv_sec == deadline.tv_sec && ts.tv_nsec >= deadline.tv_nsec)) {
-            log_err("device timeout on queue %u", vq->index);
+            /* The device still owns the descriptor chain and may complete it
+               (and DMA into the bounce buffer) at any later time; that late
+               completion would be mistaken for the next request's. Stop using
+               the device: main() exits, the supervisor starts a fresh driver
+               that resets the device, and clients reconnect. */
+            log_err("device timeout on queue %u - device marked broken", vq->index);
+            dev->broken = 1;
+            dev->inflight = 0;
+            pthread_cond_broadcast(&dev->cond);
             return ETIMEDOUT;
         }
         ts.tv_nsec += 1000 * 1000;
@@ -161,68 +190,178 @@ static int submit_and_wait(vcrypto_dev_t *dev, virtqueue_t *vq, const vq_seg_t *
     }
 }
 
+/* Requests are refused once the device is broken or vcrypto_hw_close() has
+   started: a dispatch thread can reach here after the signal thread closed
+   the device (and freed the bounce buffer) but before it calls _exit(). */
+static int usable(const vcrypto_dev_t *dev)
+{
+    return !dev->broken && !dev->closing && dev->dma.va != NULL;
+}
+
+/* virtio-crypto status (5.9.7.1) -> errno */
+static int vstatus_errno(unsigned st)
+{
+    switch (st) {
+    case 0:  return EOK;
+    case 2:  return EBADMSG;    /* VIRTIO_CRYPTO_BADMSG */
+    case 3:  return ENOTSUP;    /* VIRTIO_CRYPTO_NOTSUPP */
+    case 4:  return ENOENT;     /* VIRTIO_CRYPTO_INVSESS */
+    case 5:  return ENOSPC;     /* VIRTIO_CRYPTO_NOSPC */
+    case 6:  return EINVAL;     /* VIRTIO_CRYPTO_KEY_REJECTED */
+    default: return EIO;        /* VIRTIO_CRYPTO_ERR */
+    }
+}
+
 /* ---- open / close ------------------------------------------------------ */
+
+/* 4.1.3.1: re-read device config until config_generation is stable */
+static void read_config(vcrypto_dev_t *dev)
+{
+    volatile uint32_t *c32 = (volatile uint32_t *)virtio_devcfg(&dev->vp);
+    uint32_t *dst = (uint32_t *)&dev->cfg;
+    uint32_t gen;
+    do {
+        gen = virtio_config_generation(&dev->vp);
+        for (unsigned i = 0; i < 12; i++) dst[i] = c32[i];
+        dev->cfg.max_size = (uint64_t)c32[12] | ((uint64_t)c32[13] << 32);
+    } while (gen != virtio_config_generation(&dev->vp));
+}
 
 int vcrypto_hw_open(vcrypto_dev_t *dev, unsigned pci_index)
 {
+    unsigned spin = dev->spin, timeout_ms = dev->timeout_ms;
+    int irq_prio = dev->irq_prio, use_mmio = dev->use_mmio;
+    virtio_mmio_window_t mmio = dev->mmio;
     memset(dev, 0, sizeof(*dev));
+    dev->use_mmio = use_mmio;
+    dev->mmio = mmio;
+    dev->spin = spin;
+    dev->timeout_ms = timeout_ms ? timeout_ms : 5000;
+    dev->irq_prio = irq_prio ? irq_prio : 21;
+    dev->irq_id = -1;
     pthread_condattr_t ca;
     pthread_condattr_init(&ca);
     pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
     pthread_cond_init(&dev->cond, &ca);
+    pthread_condattr_destroy(&ca);
     pthread_mutex_init(&dev->lock, NULL);
 
-    int rc = virtio_pci_find(&dev->vp, VIRTIO_ID_CRYPTO_MODERN, pci_index);
-    if (rc != EOK) return rc;
-    log_info("virtio-crypto at B%u:D%u:F%u", PCI_BUS(dev->vp.bdf), PCI_DEV(dev->vp.bdf), PCI_FUNC(dev->vp.bdf));
+    int rc;
+    if (dev->use_mmio) {
+        rc = virtio_mmio_find(&dev->vp, VIRTIO_ID_CRYPTO_MODERN, pci_index, &dev->mmio);
+        if (rc != EOK) return rc;
+    } else {
+        rc = virtio_pci_find(&dev->vp, VIRTIO_ID_CRYPTO_MODERN, pci_index);
+        if (rc != EOK) return rc;
+        log_info("virtio-crypto at B%u:D%u:F%u", PCI_BUS(dev->vp.bdf), PCI_DEV(dev->vp.bdf), PCI_FUNC(dev->vp.bdf));
+    }
 
     rc = virtio_pci_init(&dev->vp, 0, NULL);
     if (rc != EOK) return rc;
 
-    /* device config: read it field by field from the device-specific BAR window */
-    volatile uint32_t *c32 = (volatile uint32_t *)dev->vp.devcfg;
-    uint32_t *dst = (uint32_t *)&dev->cfg;
-    for (unsigned i = 0; i < 12; i++) dst[i] = c32[i];
-    dev->cfg.max_size = (uint64_t)c32[12] | ((uint64_t)c32[13] << 32);
+    read_config(dev);
     log_info("status=%u dataqueues=%u services=0x%x cipher_algos=0x%x:%x maxkey=%u",
              dev->cfg.status, dev->cfg.max_dataqueues, dev->cfg.crypto_services,
              dev->cfg.cipher_algo_h, dev->cfg.cipher_algo_l, dev->cfg.max_cipher_key_len);
     if (dev->cfg.max_dataqueues == 0) {
         log_err("device reports no data queues");
+        virtio_set_failed(&dev->vp);
         return ENODEV;
+    }
+    if (!(dev->cfg.status & VIRTIO_CRYPTO_S_HW_READY)) {
+        log_err("device not ready (status %u)", dev->cfg.status);
+        virtio_set_failed(&dev->vp);
+        return EAGAIN;
     }
 
     rc = virtio_pci_setup_queue(&dev->vp, 0, &dev->dataq, 64);
     if (rc == EOK) rc = virtio_pci_setup_queue(&dev->vp, (uint16_t)dev->cfg.max_dataqueues, &dev->ctrlq, 64);
     if (rc != EOK) {
         log_err("virtqueue setup failed: %s", strerror(rc));
+        virtio_set_failed(&dev->vp);
         return rc;
     }
     rc = dma_alloc(&dev->dma, DMA_SIZE);
     if (rc != EOK) {
         log_err("DMA buffer allocation failed: %s", strerror(rc));
+        virtio_set_failed(&dev->vp);
         return rc;
     }
     virtio_pci_driver_ok(&dev->vp);
 
-    if (!(dev->cfg.status & VIRTIO_CRYPTO_S_HW_READY)) {
-        log_err("device not ready (status %u)", dev->cfg.status);
-        return EAGAIN;
-    }
     if (dev->vp.irq >= 0) {
+        /* The interrupt thread runs above normal application priority so a
+           completion is never delayed behind a CPU-bound client. */
         pthread_attr_t a;
+        struct sched_param sp = { .sched_priority = dev->irq_prio };
         pthread_attr_init(&a);
         pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
-        pthread_create(&dev->irq_tid, &a, irq_thread, dev);
-        pthread_setname_np(dev->irq_tid, "vcrypto-irq");
+        pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED);
+        pthread_attr_setschedpolicy(&a, SCHED_FIFO);
+        pthread_attr_setschedparam(&a, &sp);
+        int e = pthread_create(&dev->irq_tid, &a, irq_thread, dev);
+        pthread_attr_destroy(&a);
+        if (e == EOK) {
+            pthread_setname_np(dev->irq_tid, "vcrypto-irq");
+            /* wait until the interrupt is attached: the caller may drop
+               PROCMGR_AID_INTERRUPT right after we return */
+            pthread_mutex_lock(&dev->lock);
+            while (dev->irq_state == 0) pthread_cond_wait(&dev->cond, &dev->lock);
+            pthread_mutex_unlock(&dev->lock);
+        } else {
+            log_err("cannot start interrupt thread: %s - completions are polled", strerror(e));
+        }
     }
     return EOK;
 }
 
+static int destroy_session_locked(vcrypto_dev_t *dev, uint64_t sid);
+
+/*
+ * A virtio reset does not make every backend drop its sessions (QEMU's
+ * builtin backend keeps them), so sessions of a previous driver instance
+ * that crashed or was killed would leak until the table is full. We own the
+ * device exclusively, so any session we did not create is stale: destroy
+ * the small ids such backends hand out. Unknown ids just fail with INVSESS.
+ */
+unsigned vcrypto_hw_reclaim(vcrypto_dev_t *dev, unsigned max_id)
+{
+    unsigned n = 0;
+    pthread_mutex_lock(&dev->lock);
+    for (unsigned id = 0; id < max_id && !dev->broken; id++) {
+        if (destroy_session_locked(dev, id) == EOK) n++;
+    }
+    dev->errors = 0;                    /* INVSESS replies above are expected */
+    pthread_mutex_unlock(&dev->lock);
+    return n;
+}
+
 void vcrypto_hw_close(vcrypto_dev_t *dev)
 {
-    virtio_pci_release(&dev->vp);
+    pthread_mutex_lock(&dev->lock);
+    while (dev->inflight) pthread_cond_wait(&dev->cond, &dev->lock);
+    unsigned n = 0;
+    if (!dev->broken && dev->dma.va) {
+        while (dev->sessions_open) {
+            uint64_t sid = dev->sids[dev->sessions_open - 1];
+            if (destroy_session_locked(dev, sid) != EOK) break;
+            n++;
+        }
+    }
+    dev->closing = 1;
+    if (dev->irq_id != -1) {
+        InterruptDetach(dev->irq_id);
+        dev->irq_id = -1;
+    }
+    virtio_pci_release(&dev->vp);       /* reset, bus mastering off, unmap */
     dma_free(&dev->dma);
+    /* the device has stopped DMA (reset above): the rings can go too */
+    if (dev->dataq.mem) munmap(dev->dataq.mem, dev->dataq.memsize);
+    if (dev->ctrlq.mem) munmap(dev->ctrlq.mem, dev->ctrlq.memsize);
+    memset(&dev->dataq, 0, sizeof(dev->dataq));
+    memset(&dev->ctrlq, 0, sizeof(dev->ctrlq));
+    pthread_mutex_unlock(&dev->lock);
+    if (n) log_info("shutdown: destroyed %u device session(s)", n);
 }
 
 /* ---- sessions ---------------------------------------------------------- */
@@ -235,6 +374,14 @@ int vcrypto_hw_create_session(vcrypto_dev_t *dev, uint32_t algo, uint32_t op,
     if (algo >= 32 || !(dev->cfg.cipher_algo_l & (1u << algo))) return ENOTSUP;
 
     pthread_mutex_lock(&dev->lock);
+    if (!usable(dev)) {
+        pthread_mutex_unlock(&dev->lock);
+        return EIO;
+    }
+    if (dev->sessions_open >= VCRYPTO_MAX_SESSIONS) {
+        pthread_mutex_unlock(&dev->lock);
+        return EAGAIN;
+    }
     uint8_t *b = dev->dma.va;
     struct ctrl_req *req = (struct ctrl_req *)(b + OFF_REQ);
     struct session_input *in = (struct session_input *)(b + OFF_STATUS);
@@ -259,20 +406,21 @@ int vcrypto_hw_create_session(vcrypto_dev_t *dev, uint32_t algo, uint32_t op,
     if (rc == EOK) {
         if (in->status == VIRTIO_CRYPTO_OK) {
             *sid = in->session_id;
-            dev->sessions_open++;
+            dev->sids[dev->sessions_open++] = in->session_id;
         } else {
             log_err("create session failed: virtio status %u", in->status);
             dev->errors++;
-            rc = (in->status == 3) ? ENOTSUP : EIO;
+            rc = vstatus_errno(in->status);
+            if (rc == EOK || rc == ENOENT) rc = EIO;
         }
     }
     pthread_mutex_unlock(&dev->lock);
     return rc;
 }
 
-int vcrypto_hw_destroy_session(vcrypto_dev_t *dev, uint64_t sid)
+static int destroy_session_locked(vcrypto_dev_t *dev, uint64_t sid)
 {
-    pthread_mutex_lock(&dev->lock);
+    if (!usable(dev)) return EIO;
     uint8_t *b = dev->dma.va;
     struct ctrl_req *req = (struct ctrl_req *)(b + OFF_REQ);
     volatile uint8_t *st = b + OFF_STATUS;
@@ -285,14 +433,26 @@ int vcrypto_hw_destroy_session(vcrypto_dev_t *dev, uint64_t sid)
         { dev->dma.pa + OFF_STATUS, 1,            1 },
     };
     int rc = submit_and_wait(dev, &dev->ctrlq, segs, 2);
-    if (rc == EOK) {
-        if (*st == VIRTIO_CRYPTO_OK) {
-            if (dev->sessions_open) dev->sessions_open--;
-        } else {
-            rc = EIO;
-            dev->errors++;
+    if (rc == EOK && *st != VIRTIO_CRYPTO_OK) {
+        dev->errors++;
+        rc = vstatus_errno(*st);
+    }
+    /* forget the session unless the request itself failed (it then still exists) */
+    if (rc == EOK || rc == ENOENT) {
+        for (unsigned i = 0; i < dev->sessions_open; i++) {
+            if (dev->sids[i] == sid) {
+                dev->sids[i] = dev->sids[--dev->sessions_open];
+                break;
+            }
         }
     }
+    return rc;
+}
+
+int vcrypto_hw_destroy_session(vcrypto_dev_t *dev, uint64_t sid)
+{
+    pthread_mutex_lock(&dev->lock);
+    int rc = destroy_session_locked(dev, sid);
     pthread_mutex_unlock(&dev->lock);
     return rc;
 }
@@ -307,6 +467,10 @@ int vcrypto_hw_cipher(vcrypto_dev_t *dev, uint64_t sid, uint32_t op, uint32_t al
     if (dev->cfg.max_size && len > dev->cfg.max_size) return EMSGSIZE;
 
     pthread_mutex_lock(&dev->lock);
+    if (!usable(dev)) {
+        pthread_mutex_unlock(&dev->lock);
+        return EIO;
+    }
     uint8_t *b = dev->dma.va;
     struct data_req *req = (struct data_req *)(b + OFF_REQ);
     volatile uint8_t *st = b + OFF_STATUS;

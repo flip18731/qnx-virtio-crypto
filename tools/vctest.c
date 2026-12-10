@@ -5,6 +5,8 @@
  *   vctest kat       NIST SP 800-38A known-answer tests through the device
  *   vctest cross N   N random requests per mode: device vs OpenSSL libcrypto
  *   vctest bench     throughput: device vs OpenSSL software, by request size
+ *                    (local development only, results are not to be published:
+ *                    QNX non-commercial licence, s. 4.6(i))
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -16,6 +18,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <devctl.h>
+#include <sys/uio.h>
 #include <openssl/evp.h>
 #include <openssl/rand.h>
 #include "../include/vcrypto.h"
@@ -60,19 +63,17 @@ static int vc_close(uint64_t sid)
 
 static int vc_cipher(uint64_t sid, const uint8_t *iv, uint32_t ivlen, const uint8_t *in, uint8_t *out, uint32_t len)
 {
-    static uint8_t buf[sizeof(vcrypto_cipher_hdr_t) + VCRYPTO_MAX_IV + VCRYPTO_MAX_DATA];
-    vcrypto_cipher_hdr_t *h = (vcrypto_cipher_hdr_t *)buf;
-    memset(h, 0, sizeof(*h));
-    h->session_id = sid;
-    h->ivlen = ivlen;
-    h->len = len;
-    memcpy(buf + sizeof(*h), iv, ivlen);
-    memcpy(buf + sizeof(*h) + ivlen, in, len);
-    int rc = devctl(g_fd, DCMD_VCRYPTO_CIPHER, buf, sizeof(*h) + ivlen + len, NULL);
+    /* gather [hdr][iv][in], scatter the reply into [hdr][out]: no staging copy */
+    vcrypto_cipher_hdr_t h = { .session_id = sid, .ivlen = ivlen, .len = len };
+    iov_t sv[3], rv[2];
+    SETIOV(&sv[0], &h, sizeof(h));
+    SETIOV(&sv[1], (void *)iv, ivlen);
+    SETIOV(&sv[2], (void *)in, len);
+    SETIOV(&rv[0], &h, sizeof(h));
+    SETIOV(&rv[1], out, len);
+    int rc = devctlv(g_fd, DCMD_VCRYPTO_CIPHER, 3, 2, sv, rv, NULL);
     if (rc != EOK) return rc;
-    if (h->status != 0) return EIO;
-    memcpy(out, buf + sizeof(*h), len);
-    return EOK;
+    return h.status == 0 ? EOK : EIO;
 }
 
 /* ---- modes ---- */
@@ -226,7 +227,8 @@ static int cmd_bench(void)
     uint8_t key[16] = {1}, iv[16] = {2};
     const mode_t_ *m = &modes[2];   /* aes-128-cbc */
     uint64_t sid;
-    if (vc_session(m->algo, VCRYPTO_OP_ENCRYPT, key, 16, &sid) != EOK) { perror("session"); return 1; }
+    int rc = vc_session(m->algo, VCRYPTO_OP_ENCRYPT, key, 16, &sid);
+    if (rc != EOK) { fprintf(stderr, "session: %s\n", strerror(rc)); return 1; }
     printf("aes-128-cbc encrypt, 1 s per size. QEMU TCG guest: the device runs AES in the host,\n"
            "software runs emulated x86 AES-NI/SSE in the guest - see README for how to read this.\n");
     printf("%8s %14s %14s %14s\n", "size", "device MB/s", "device req/s", "software MB/s");
@@ -235,7 +237,11 @@ static int cmd_bench(void)
         uint32_t len = sizes[s];
         long n = 0;
         double t0 = now_s(), t;
-        do { vc_cipher(sid, iv, 16, in, out, len); n++; } while ((t = now_s() - t0) < 1.0);
+        do {
+            rc = vc_cipher(sid, iv, 16, in, out, len);
+            if (rc != EOK) { fprintf(stderr, "device request failed: %s\n", strerror(rc)); vc_close(sid); return 1; }
+            n++;
+        } while ((t = now_s() - t0) < 1.0);
         double hw_mbs = (double)n * len / t / 1e6, hw_rps = (double)n / t;
         long k = 0;
         t0 = now_s();

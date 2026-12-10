@@ -1,0 +1,111 @@
+# Devpost submission text
+
+Copy the sections below into the Devpost form. Category: **Low-level Software**.
+Bonus prize to tick: **Best use of QNX-specific Technologies**.
+Do not add performance figures: the QNX non-commercial licence (s. 4.6(i)) does not allow
+publishing them without BlackBerry's written approval.
+
+---
+
+## Tagline (one line)
+
+The missing QNX 8.0 driver for virtio-crypto: hardware crypto for virtual machines that keeps
+working while the driver itself is crashed and restarted.
+
+## For judges: where to find the evidence
+
+| What you want to check | Where | Time needed |
+|---|---|---|
+| It runs on QNX 8.0 and finds the device | Video 0:15; `evidence/demo-run.log` scene 1 | 1 min |
+| Correct crypto | NIST SP 800-38A vectors and 75 random requests == OpenSSL: `evidence/demo-run.log` scene 2 | 1 min |
+| Unchanged apps use it through qcrypto | 12/12 hw == sw checks, one line in `qcrypto.conf`: scene 3 | 1 min |
+| Survives driver crashes | `SIGSEGV` and `SIGKILL` during load, 200/200 correct: scene 4; OTA install across two crashes, same SHA-256: scene 7 | 2 min |
+| Hostile clients cannot break it | 86 adversarial checks plus 1 000 000 fuzzed messages: scene 6, `evidence/fuzz-run.log` | 2 min |
+| Runs on AArch64 too | Same source on QNX 8.0 aarch64le (QEMU `virt`) over a new virtio-mmio transport; scenes 1–7 and 1 000 000 fuzzed messages pass: `evidence/aarch64-run.log`, `docs/AARCH64.md` | 2 min |
+| Failure behaviour is designed, not accidental | `docs/SAFETY.md`: 26 failure modes with detection, reaction and the test that shows each | 5 min |
+| Production start-up | QNX SLM starts, monitors and restarts it: `config/slm-vcrypto.xml`, scene 8; mkqnximage option `--vcrypto=yes`: `config/mkqnximage/` | 3 min |
+| Code quality | ~2 000 lines of C, `-Wall -Wextra -Wshadow` clean, Apache-2.0 | – |
+| Build it yourself | README "Build and run": `scripts/dev.sh build`, `deploy`, `scripts/demo.sh` | 15 min |
+
+## Inspiration
+
+Cars and machines are moving from dozens of control units to a few powerful chips that run
+several operating systems side by side in virtual machines. Those guests still need crypto
+for secure boot, OTA updates and secure communication, and the host usually has a crypto
+engine. The standard way to pass that engine into a VM is **virtio-crypto**, a device in the
+OASIS virtio specification that Linux has supported for years. I found no public
+virtio-crypto driver for QNX (checked 10 Dec 2026). QNX 8.0 ships a crypto framework,
+qcrypto, but nothing connects it to that device. "Write the driver nobody has written
+yet" described the gap exactly.
+
+## What it does
+
+- **`devc-vcrypto`** is a user-space QNX resource manager that owns the virtio-crypto PCI
+  device. It handles virtqueues, DMA memory and interrupts, and publishes `/dev/vcrypto`.
+- **`qcrypto-vcrypto.so`** is a plugin for QNX's qcrypto library. Existing applications get
+  AES from the device without code changes. One line in `qcrypto.conf` decides which programs
+  use the device and which stay on OpenSSL.
+- **Crash-proof by design.** Kill the driver in the middle of an encryption and the
+  supervisor (or QNX SLM) restarts it. The new instance reclaims the old device sessions, the
+  plugin reconnects transparently, and the application sees correct output.
+- **Untrusted clients.** Every request is validated, sessions are bound to the descriptor that
+  created them, quotas stop one process from starving the others, the driver drops root and
+  keeps only two abilities.
+- **A real use case.** `vcota` authenticates an OTA update image (HMAC-SHA256), decrypts it on
+  the device, installs it atomically, and rejects a tampered image without writing anything,
+  even with the driver killed twice during the install.
+
+## How I built it
+
+- QNX SDP 8.0, `qcc`, QEMU with its built-in virtio-crypto backend, on a Windows-on-ARM laptop.
+- Driver: `libpci` for discovery and BAR mapping, virtio 1.x modern PCI transport, split
+  virtqueues, `mmap(MAP_PHYS)` + `mem_offset64()` for DMA, `InterruptAttachEvent` with a
+  dedicated `SCHED_FIFO` thread, `resmgr`/`iofunc` with a custom OCB for per-client sessions,
+  `devctlv()`/`MsgReplyv()` for zero-copy requests, `procmgr_ability` to drop privileges,
+  `slog2` for logging.
+- Plugin: the qcrypto plugin API (`register_algorithm`, cipher ops), with streaming,
+  in-place operation and padding handled by libqcrypto.
+- Tests: known-answer tests, cross-checks against OpenSSL, an adversarial suite of 86
+  checks, a message fuzzer with an OpenSSL oracle, and a scripted 8-scene demo whose full
+  output is committed as evidence.
+- Deployment: an SLM configuration and a mkqnximage option that put the driver into a QNX
+  image and start it at boot.
+
+## Challenges
+
+- **A combine-message bug.** QNX can pack several I/O messages into one. A crafted message
+  made the driver read and write past its receive buffer. The adversarial tests found it;
+  the driver now rejects such requests, and `tests/combo.c` keeps it fixed.
+- **Crashes leave state in the device.** After `SIGKILL` no clean-up code runs, so device
+  sessions leak. The new instance now reclaims them at start-up.
+- **Recovery without losing data.** The plugin must retry a request after a restart without
+  corrupting the CBC chain. It works because a failed request changes neither the IV nor the
+  output buffer.
+
+## Accomplishments
+
+- A complete path from an unchanged qcrypto application to a virtual crypto device on QNX 8.0.
+- Zero failed operations across driver crashes, shown live.
+- 1 000 000 fuzzed messages without a crash, hang, leak or wrong result.
+- A written failure-mode analysis in which every row points to a test.
+
+## What I learned
+
+How QNX's microkernel design changes driver work: a driver is just a process, so a crash is
+an event you can design for and test, not a system failure. Message passing gives clean
+trust boundaries and priority inheritance for free.
+
+## What's next
+
+1. Read virtio-mmio slots from the device tree and test as a QNX Hypervisor guest (the transport itself is done).
+2. SMMU (`smmuman`) to confine device DMA on real hardware.
+3. Multiple queues and MSI-X.
+4. AES-GCM and SHA-2, so TLS can use the device.
+5. Key handles: virtio-crypto sends raw keys to the device today. Keys that never leave an
+   HSM need a spec extension or a vendor service; the devctl ABI already separates session
+   creation from data requests to make that change local.
+
+## Built with
+
+C, QNX SDP 8.0, QNX OS 8.0, qcrypto, libpci, resource manager framework, SLM, mkqnximage,
+QEMU, virtio-crypto, OpenSSL (test oracle only).

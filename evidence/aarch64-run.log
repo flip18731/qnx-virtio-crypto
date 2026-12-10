@@ -1,0 +1,143 @@
+# scripts/demo-aarch64.sh   (QNX OS 8.0 aarch64le in QEMU virt, cortex-a57, TCG; virtio-crypto-device on virtio-mmio; 10 Dec 2026)
+# image: scripts/mkimage-aarch64.sh, booted with scripts/start-qemu-aarch64.ps1; see docs/AARCH64.md
+
+
+=== 1. QNX 8.0 on AArch64: the virtio-crypto device on virtio-mmio, driver attaches (least privilege) ===
+QNX localhost 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
+crw-rw----  1 100 100 0,   1 2026-12-10 20:38 /dev/vcrypto
+     pid name                                                                                    uid 
+  241675 ./devc-vcrypto                                                                          100 
+devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+virtio-mmio    : 0xa003e00 irq 79
+device status  : ready
+services       : 0x7 (cipher)
+cipher algos   : aes-cbc 
+max key / req  : 64 bytes / 1048576 bytes
+sessions open  : 0
+requests       : 0
+bytes          : 0
+errors         : 0
+interrupts     : 249
+completions    : 0 by spin-poll, 256 after sleep
+uptime         : 3 s
+
+=== 2. Correctness: NIST SP 800-38A vectors + device == OpenSSL ===
+[SKIP] F.1.1 ECB-AES128  algorithm not offered by this device
+[PASS] F.2.1 CBC-AES128  encrypt ok, decrypt ok
+[PASS] F.2.5 CBC-AES256  encrypt ok, decrypt ok
+[SKIP] F.5.1 CTR-AES128  algorithm not offered by this device
+KAT: 0 failed
+[SKIP] aes-128-ecb  not offered by the device
+[SKIP] aes-256-ecb  not offered by the device
+[PASS] aes-128-cbc  25/25 random requests: device == OpenSSL, decrypt(encrypt(x)) == x
+[PASS] aes-192-cbc  25/25 random requests: device == OpenSSL, decrypt(encrypt(x)) == x
+[PASS] aes-256-cbc  25/25 random requests: device == OpenSSL, decrypt(encrypt(x)) == x
+[SKIP] aes-128-ctr  not offered by the device
+[SKIP] aes-256-ctr  not offered by the device
+cross-check: 0/75 requests failed
+
+=== 3. qcrypto apps, routed to the device or to software by qcrypto.conf tags ===
+# qcrypto configuration for the demo (QCRYPTO_CONF=/tmp/vc/qcrypto.conf).
+# Requests tagged "hw" go to the virtio-crypto device; everything else to OpenSSL.
+vcrypto    tags=hw
+openssl-3  tags=*
+tag "hw" -> plugin vcrypto, tag "sw" -> plugin openssl-3
+[PASS] aes-128-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-128-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-128-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-128-cbc in place, chunk=20138  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+[PASS] aes-192-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-192-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-192-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-192-cbc in place, chunk=1248   hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+[PASS] aes-256-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-256-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-256-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+[PASS] aes-256-cbc in place, chunk=21039  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+
+=== 4. Driver crashes twice under load - the app never notices ===
+round trip   50: ok (0 failed so far)
+>>> slay -s SEGV devc-vcrypto
+round trip  100: ok (0 failed so far)
+round trip  150: ok (0 failed so far)
+>>> slay -s KILL devc-vcrypto
+round trip  200: ok (0 failed so far)
+200 round trips, 0 failed
+
+vcrypto-supervise: devc-vcrypto exited (status 139), restart #1
+devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #2
+devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
+     pid name                                                                             
+  409603 ./devc-vcrypto                                                                   
+
+=== 5. Status page through read(): interrupt-driven completions, no busy-waiting ===
+devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+virtio-mmio    : 0xa003e00 irq 79
+device status  : ready
+services       : 0x7 (cipher)
+cipher algos   : aes-cbc 
+max key / req  : 64 bytes / 1048576 bytes
+sessions open  : 0
+requests       : 380
+bytes          : 1640832
+errors         : 0
+interrupts     : 794
+completions    : 0 by spin-poll, 796 after sleep
+uptime         : 1 s
+
+=== 6. Hostile clients: malformed requests, session abuse, combine messages, concurrency, fuzzing ===
+summary: 54 pass, 0 fail
+[PASS] S7 one process cannot starve others of device sessions: hog got 64, other process rc=0(No error)
+[PASS] S7b after hog closes, create works again: rc=0(No error)
+[PASS] S7c sessions_open back to baseline: base=0 now=0
+summary: 17 pass, 0 fail
+summary: 9 pass, 0 fail
+[PASS] combine message with 16 parts rejected, driver alive
+[PASS] combine message with 4000 parts rejected, driver alive
+[PASS] C2 8 threads on one fd (4 share one session): mismatches=0 errors=0
+[PASS] C3 sessions_open back to baseline after churn+SIGKILL of churner: base=0 now=0
+summary: 3 pass, 0 fail
+summary: 1 pass, 0 fail
+[PASS] F1 no fuzzer process hung or crashed: 0 of 4
+[PASS] F2 every oracle request during fuzzing == OpenSSL: 0 processes saw a wrong result
+[PASS] F3 driver never restarted: pid before 409603, after 409603
+[PASS] F4 device sessions back to baseline: before 0, after 0
+[PASS] F5 driver still correct after fuzzing: 0 of 20 requests wrong
+summary: 5 pass, 0 fail (100000 messages in total, seed 1796935141)
+sessions open  : 0
+errors         : 0
+     pid name                                                                             
+  409603 ./devc-vcrypto                                                                   
+
+=== 7. Use case: OTA update - authenticate, decrypt on the device, survive two driver crashes, reject tampering ===
+sealed update.img -> update.sealed: 12582912 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
+authenticated: HMAC-SHA256 ok (tag sw), 12582912-byte image
+decrypting on vcrypto (tag hw)
+2 MiB decrypted
+4 MiB decrypted
+>>> slay -s SEGV devc-vcrypto
+6 MiB decrypted
+8 MiB decrypted
+>>> slay -s KILL devc-vcrypto
+10 MiB decrypted
+12 MiB decrypted
+installed installed.img: 12582912 bytes
+vcrypto-supervise: devc-vcrypto exited (status 139), restart #3
+devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #4
+devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
+ea9386d17ec04777f58da4020755663e7c8dc4076acdf7e07a59abb1b922b6f2  update.img
+ea9386d17ec04777f58da4020755663e7c8dc4076acdf7e07a59abb1b922b6f2  installed.img
+>>> flip one byte of the sealed image
+REJECTED: authentication failed, the image was modified. Nothing was written.
+ls: tampered.img*: No such file or directory
+
+=== fuzzer, fixed seed: ./vcfuzz 250000 20261210 4 (same command as evidence/fuzz-run.log on x86_64) ===
+fuzzing pid 978955: 4 processes x 250000 messages, seed 20261210
+[PASS] F1 no fuzzer process hung or crashed: 0 of 4
+[PASS] F2 every oracle request during fuzzing == OpenSSL: 0 processes saw a wrong result
+[PASS] F3 driver never restarted: pid before 978955, after 978955
+[PASS] F4 device sessions back to baseline: before 0, after 0
+[PASS] F5 driver still correct after fuzzing: 0 of 20 requests wrong
+summary: 5 pass, 0 fail (1000000 messages in total, seed 20261210)

@@ -1,0 +1,24 @@
+1796935219.540540	
+1796935219.541462	[1;36m=== 6. Hostile clients: malformed requests, session abuse, combine messages, concurrency, fuzzing ===[0m
+1796935276.018019	summary: 54 pass, 0 fail
+1796935276.018638	[PASS] S7 one process cannot starve others of device sessions: hog got 64, other process rc=0(No error)
+1796935276.019033	[PASS] S7b after hog closes, create works again: rc=0(No error)
+1796935276.019380	[PASS] S7c sessions_open back to baseline: base=0 now=0
+1796935276.019618	summary: 17 pass, 0 fail
+1796935276.019759	summary: 9 pass, 0 fail
+1796935276.020057	[PASS] combine message with 16 parts rejected, driver alive
+1796935276.020439	[PASS] combine message with 4000 parts rejected, driver alive
+1796935276.020987	[PASS] C2 8 threads on one fd (4 share one session): mismatches=0 errors=0
+1796935276.021433	[PASS] C3 sessions_open back to baseline after churn+SIGKILL of churner: base=0 now=0
+1796935276.021589	summary: 3 pass, 0 fail
+1796935276.021782	summary: 1 pass, 0 fail
+1796935276.022139	[PASS] F1 no fuzzer process hung or crashed: 0 of 4
+1796935276.022541	[PASS] F2 every oracle request during fuzzing == OpenSSL: 0 processes saw a wrong result
+1796935276.022892	[PASS] F3 driver never restarted: pid before 21659671, after 21659671
+1796935276.023180	[PASS] F4 device sessions back to baseline: before 0, after 0
+1796935276.023507	[PASS] F5 driver still correct after fuzzing: 0 of 20 requests wrong
+1796935276.023866	summary: 5 pass, 0 fail (100000 messages in total, seed 1796935276)
+1796935276.023974	sessions open  : 0
+1796935276.024080	errors         : 0
+1796935276.024668	     pid name                                                                             
+1796935276.025132	21659671 ./devc-vcrypto                                                                   

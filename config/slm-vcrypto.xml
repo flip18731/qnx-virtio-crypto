@@ -1,0 +1,52 @@
+<?xml version="1.0"?>
+<!--
+  SLM (System Launch and Monitor) configuration for devc-vcrypto.
+
+  SLM replaces scripts/vcrypto-supervise.sh on a real system:
+    - starts the driver once the PCI server is up,
+    - holds back dependent components until /dev/vcrypto exists,
+    - restarts the driver when it terminates abnormally (crash, SIGKILL, or the
+      deliberate exit after a device timeout), with a back-off,
+    - stops it with SIGTERM, which makes the driver destroy its device sessions,
+      reset the device and turn off bus mastering.
+
+  Run:   slm -V /etc/slm-vcrypto.xml          (slogger2 must be running)
+  Test:  slay -s SEGV devc-vcrypto; sleep 2; ls -l /dev/vcrypto
+
+  The driver is started as root because attaching the PCI device and mapping
+  DMA memory need it; it then drops to uid/gid 100 itself (-U) and keeps only
+  the io and interrupt abilities. -d keeps it in the foreground so that SLM
+  monitors the driver process itself rather than a parent that exits.
+  Paths assume a system installation; for the demo in /tmp/vc see
+  scripts/demo.sh scene 8 (it rewrites them).
+
+  SPDX-License-Identifier: Apache-2.0
+-->
+<SLM:system>
+
+  <!-- pci-server is started by the boot script; wait until it serves /dev/pci -->
+  <SLM:component name="pci-ready">
+    <SLM:command launch="builtin">no_op</SLM:command>
+    <SLM:waitfor wait="pathname" polltime="100:10000">/dev/pci</SLM:waitfor>
+  </SLM:component>
+
+  <SLM:component name="devc-vcrypto">
+    <SLM:command>/usr/sbin/devc-vcrypto</SLM:command>
+    <SLM:args>-d -U 100:100</SLM:args>
+    <SLM:depend>pci-ready</SLM:depend>
+    <SLM:waitfor wait="pathname" polltime="50:5000">/dev/vcrypto</SLM:waitfor>
+    <SLM:repair backoff="1">restart</SLM:repair>
+    <SLM:stop stop="signal" timeout="3000">SIGTERM</SLM:stop>
+  </SLM:component>
+
+  <!-- Example client: an application that uses qcrypto with tag "hw".
+       state="stateless": the plugin reconnects by itself, so a driver restart
+       must NOT restart the application. Remove or adapt for your system.
+  <SLM:component name="ota-agent">
+    <SLM:command>/usr/bin/ota-agent</SLM:command>
+    <SLM:depend state="stateless">devc-vcrypto</SLM:depend>
+    <SLM:envvar>QCRYPTO_CONF=/etc/qcrypto.conf</SLM:envvar>
+  </SLM:component>
+  -->
+
+</SLM:system>
