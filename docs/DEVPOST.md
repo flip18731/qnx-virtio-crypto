@@ -39,8 +39,9 @@ crashing driver takes the whole system down.
 **Tested, and not tested.** Everything runs on QNX OS 8.0 in QEMU (x86_64 and AArch64), against
 QEMU's virtio-crypto device. It is a working building block, not a production automotive
 service: no physical hardware, no hypervisor such as the QNX Hypervisor, AES-CBC only (the QEMU
-backend's algorithm; no AES-GCM yet), no SMMU confinement of device DMA after a hard crash. No
-performance figures are published (QNX non-commercial licence).
+backend's algorithm; no AES-GCM yet), no SMMU confinement of device DMA after a hard crash. Timing
+is published only for this driver, measured in an emulated VM; nothing measures QNX itself
+(QNX non-commercial licence).
 
 ## For judges: where to find the evidence
 
@@ -61,7 +62,7 @@ Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers re
 | Runs on AArch64 too | [`evidence/aarch64-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/aarch64-run.log), [`docs/AARCH64.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AARCH64.md) | 2 min |
 | Failure behaviour is designed | [`docs/SAFETY.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/SAFETY.md): 47 failure modes with detection and reaction; 35 covered by an automated test or a logged run, the rest by review (named in the table) | 5 min |
 | The optional learned guard | Abuse inside the quotas contained, no normal process limited; a new client during hoarding: 2 failed tests without the guard, 0 with it: [`docs/AI.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AI.md), [`evidence/vcguard/`](https://github.com/flip18731/qnx-virtio-crypto/tree/main/evidence/vcguard) | 5 min |
-| Code | About 6 100 lines of C, `-Wall -Wextra -Wshadow` without warnings ([`evidence/build.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/build.log)), Apache-2.0 | 10 min |
+| Code | About 6 400 lines of C, `-Wall -Wextra -Wshadow` without warnings ([`evidence/build.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/build.log)), Apache-2.0 | 10 min |
 | Build it yourself | README "Quick start": `scripts/dev.sh build`, `deploy`, `scripts/demo.sh` | 15 min |
 | Learn it step by step | [Codelab](https://github.com/flip18731/qnx-virtio-crypto/blob/main/codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md): from an empty folder to the driver running, then through libpci, DMA, virtqueue, interrupt thread, resource manager, least privilege and a deliberate crash; every output is from a real run | 90 min |
 
@@ -89,7 +90,8 @@ Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers re
   or crypto devices, so the driver is built on the documented driver building blocks of
   QNX SDP 8.0: `libpci`/`pci-server`, the resource-manager framework, and the kernel's
   interrupt (`InterruptAttachEvent`, `InterruptWait`) and physical-memory APIs
-  (`mmap(MAP_PHYS)`, `mem_offset64`).
+  (`mmap(MAP_PHYS)`, `mem_offset64`). The organisers confirmed on the hackathon forum that a
+  driver built this way fits Low-level Software ([forum thread](https://qnx.devpost.com/forum_topics/45999-does-a-driver-built-on-the-resource-manager-framework-without-a-ddk-library-fit-low-level-software)).
 - **Why not a devcrypto plugin?** QNX 8.0 also has `devcrypto` (`/dev/crypto`) with a plugin
   API for hardware backends. I chose a separate resource manager plus a qcrypto plugin: the
   driver runs in its own process with its own abilities, so a device fault restarts only the
@@ -213,11 +215,15 @@ oracle only).
 ## Notes for the submission form (not part of the text)
 
 - Category: **Low-level Software**.
-- Bonus prizes: the project can win one bonus prize. Enter the codelab URL
-  https://github.com/flip18731/qnx-virtio-crypto/blob/main/codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md
-  in the Best Codelab/Tutorial field; Best use of QNX-specific Technologies needs no extra field.
+- Bonus prizes: the project can win one bonus prize. For Best Codelab the organisers ask for a
+  pull request to github.com/qnx/codelabs (forum answer:
+  https://qnx.devpost.com/forum_topics/45882-can-hackathon-entries-publish-latency-measurements-made-on-qnx-8-0).
+  Enter the URL of that pull request in the Best Codelab/Tutorial field. The same file is in this
+  repository: codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md. Best use of
+  QNX-specific Technologies needs no extra field.
 - Video: public on YouTube, under 3 minutes. Its terminal output is real output recorded on
   QNX OS 8.0 in QEMU and played back; the video says so on its title card (see `docs/DEMO.md`).
 - Image gallery: architecture frame first, then frames of the video (see `docs/DEMO.md`).
-- Do not add performance figures: the QNX non-commercial licence (s. 4.6(i)) does not allow
-  publishing them without BlackBerry's written approval.
+- Timing: only measurements of this driver (`evidence/bench-run.log`), never of QNX itself
+  and no comparison with QNX's software crypto (licence s. 4.6(i); the organisers' forum answer:
+  https://qnx.devpost.com/forum_topics/45882-can-hackathon-entries-publish-latency-measurements-made-on-qnx-8-0).

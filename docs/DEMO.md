@@ -9,9 +9,9 @@ excerpts in "Under the hood" are cut from the sources at build time.
 
 Rules for the video:
 - Nothing on screen shows a licence key, serial number, e-mail address or home path.
-- No performance figures (throughput, latency, stall times): the QNX non-commercial licence,
-  s. 4.6(i), forbids publishing performance evaluations without BlackBerry's written
-  approval. Counts, pass/fail results and ratios are shown instead.
+- No timing on screen. The QNX non-commercial licence (s. 4.6(i)) forbids publishing
+  performance evaluations of QNX software; the driver's own timing is in
+  `evidence/bench-run.log` instead. Counts, pass/fail results and ratios are shown.
 - QNX OS 8.0 is visible within the first 20 seconds.
 
 To re-record a scene on the target:

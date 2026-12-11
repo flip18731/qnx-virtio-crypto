@@ -5,9 +5,9 @@ categories: Drivers & Hardware
 tags: intermediate
 platforms: QEMU, Windows, Linux
 published: 2026-12-11
-status: draft
+status: published
 authors: flip18731
-feedback_link: https://github.com/flip18731/qnx-virtio-crypto/issues
+feedback_link: https://github.com/qnx/codelabs/issues
 
 
 # Build, read and crash an interrupt-driven virtio driver on QNX OS 8.0

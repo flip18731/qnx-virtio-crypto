@@ -1,5 +1,5 @@
 # Build with the QNX SDP 8.0 toolchain (source qnxsdp-env.sh, or scripts/env.sh).
-#   make                 -> build/x86_64/{devc-vcrypto,vctest,vcdemo,qcrypto-vcrypto.so,vcadv,vccombo,vcfuzz,vcota,vcguard,vcabuse}
+#   make                 -> build/x86_64/{devc-vcrypto,vctest,vcdemo,qcrypto-vcrypto.so,vcadv,vccombo,vcfuzz,vcota,vcguard,vcabuse,vcbench}
 #   make ARCH=aarch64le  -> build/aarch64le/...   (QEMU virt, virtio-mmio: see docs/AARCH64.md)
 #   make EXTRA_CFLAGS=-g
 #   make PLUGIN_NO_KEY_CACHE=1  -> plugin keeps no key copy (no transparent reconnect after a driver restart)
@@ -20,7 +20,7 @@ PLUGIN_DEFS := $(if $(filter 1,$(PLUGIN_NO_KEY_CACHE)),-DVCRYPTO_NO_KEY_CACHE)
 DRV_SRC := driver/main.c driver/vcrypto_hw.c driver/virtio_pci.c
 DRV_HDR := driver/virtio.h driver/vcrypto_hw.h driver/log.h include/vcrypto.h
 
-all: $(OUT)/devc-vcrypto $(OUT)/vctest $(OUT)/qcrypto-vcrypto.so $(OUT)/vcdemo $(OUT)/vcadv $(OUT)/vccombo $(OUT)/vcfuzz $(OUT)/vcota $(OUT)/vcguard $(OUT)/vcabuse
+all: $(OUT)/devc-vcrypto $(OUT)/vctest $(OUT)/qcrypto-vcrypto.so $(OUT)/vcdemo $(OUT)/vcadv $(OUT)/vccombo $(OUT)/vcfuzz $(OUT)/vcota $(OUT)/vcguard $(OUT)/vcabuse $(OUT)/vcbench
 
 $(OUT):
 	mkdir -p $@
@@ -51,6 +51,10 @@ $(OUT)/vccombo: tests/combo.c include/vcrypto.h Makefile | $(OUT)
 # randomised robustness test (message fuzzer with an OpenSSL oracle)
 $(OUT)/vcfuzz: tests/fuzz.c include/vcrypto.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) -Iinclude -o $@ tests/fuzz.c -lcrypto
+
+# timing of this driver (not of QNX): latency per request size and under lower-priority load
+$(OUT)/vcbench: tests/bench.c include/vcrypto.h Makefile | $(OUT)
+	$(CC) $(CFLAGS) -Iinclude -o $@ tests/bench.c
 
 # on-device anomaly detection for the driver's clients (autoencoder, see docs/AI.md)
 $(OUT)/vcguard: tools/vcguard.c include/vcrypto.h Makefile | $(OUT)

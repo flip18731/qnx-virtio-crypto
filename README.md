@@ -30,7 +30,9 @@ It is a working building block, not a production automotive service:
 - AES-CBC only, because that is what the QEMU backend offers; no AES-GCM or other AEAD yet;
 - no SMMU confinement of device DMA after a hard driver crash (see [docs/SAFETY.md](docs/SAFETY.md), D7);
 - legacy INTx interrupts, one request in flight per device;
-- no performance figures are published (QNX non-commercial licence, s. 4.6(i)).
+- timing is published only for this driver, measured in an emulated VM (see
+  [Real-time behaviour](#real-time-behaviour)); nothing measures QNX itself or compares it with
+  other software (QNX non-commercial licence, s. 4.6(i)).
 
 ## At a glance
 
@@ -85,6 +87,10 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
   - the resource-manager framework (`resmgr`, `iofunc`, `dispatch`) for `/dev/vcrypto`;
   - the kernel's interrupt and physical-memory APIs (`InterruptAttachEvent`, `InterruptWait`,
     `mmap(MAP_PHYS)`, `mem_offset64`).
+
+  The organisers confirmed on the hackathon forum that a driver built this way, on the
+  resource-manager framework without a DDK library, fits Low-level Software
+  ([forum thread](https://qnx.devpost.com/forum_topics/45999-does-a-driver-built-on-the-resource-manager-framework-without-a-ddk-library-fit-low-level-software)).
 - **Why not a devcrypto plugin?** QNX 8.0 also has `devcrypto`, a `/dev/crypto` service with a
   plugin API for software or hardware backends
   ([docs](https://qnx.com/developers/docs/8.0/com.qnx.doc.qnxos.devcrypto/topic/manual/devcrypto_intro.html)).
@@ -181,7 +187,7 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
 | [`tools/vcguard.c`](tools/vcguard.c) | `cmd_train`, `score_ens`, `canaries` | on-target training, the ensemble score, the canary gate |
 | | `contain`, `set_limit` | tighten-only containment through `DCMD_VCRYPTO_CLIENT_LIMIT` |
 
-There are about 6 100 lines of C: 2 700 in the driver, the plugin and the ABI header, and the
+There are about 6 400 lines of C: 2 800 in the driver, the plugin and the ABI header, and the
 rest in the tools and tests. The build uses `-Wall -Wextra -Wshadow` and has no warnings.
 
 ## Quick start
@@ -229,6 +235,7 @@ export LD_LIBRARY_PATH=/tmp/vc QCRYPTO_CONF=/tmp/vc/qcrypto.conf
 ./vcdemo loop 200
 ./vcadv malformed                  # also: session, io, conc 6 150, kill 10
 ./vcfuzz 250000 1 4                # 4 processes x 250 000 random messages, seed 1
+./vcbench load 2000 4              # timing of this driver (not of QNX), see Real-time behaviour
 ./vcota keygen k; ./vcota seal k image image.sealed; ./vcota install k image.sealed installed
 ```
 
@@ -286,11 +293,14 @@ The full log of one run of all nine demo scenes is in [`evidence/demo-run.log`](
   [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml), restarts it after `SIGSEGV` and
   `SIGKILL` (150/150 round trips correct), and stops it in order with `slmctl`.
 
-**Performance figures are deliberately not published.** The QNX non-commercial development
-licence (s. 4.6(i)) does not allow publishing the results of performance evaluations without
-BlackBerry's written approval. `vctest bench` and `vcdemo bench` are in the repository so that
-you can measure on your own system. Under QEMU TCG any such numbers would describe the
-emulator, not crypto hardware.
+**Timing: only this driver, and no comparisons.** The QNX non-commercial licence (s. 4.6(i))
+does not allow publishing performance evaluations of QNX software. On the hackathon forum the
+organisers explained that measurements of an entrant's own software are fine
+([thread](https://qnx.devpost.com/forum_topics/45882-can-hackathon-entries-publish-latency-measurements-made-on-qnx-8-0)). So this repository publishes the timing of `devc-vcrypto` itself
+(see [Real-time behaviour](#real-time-behaviour)) and nothing that measures QNX or compares the
+driver with QNX's software crypto. `vctest bench` and `vcdemo bench` compare the device with
+OpenSSL; they are in the repository so that you can measure on your own system, and their
+results are not published here.
 
 ## Security model
 
@@ -360,6 +370,28 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
   the request size limit (64 KiB, `max key / req` on the status page) bounds that wait.
   Two exceptions issue several control requests in a row: a monitor's revocation (at most 63
   session destroys) and the start-up reclaim after a crash.
+- **Measured** (`tests/bench.c`, log: [`evidence/bench-run.log`](evidence/bench-run.log)).
+  A client at priority 30 sends 64-byte requests while clients at priority 10 send 64 KiB
+  requests without pause. To be independent of timing, `vcbench` counts how many background
+  requests the device completes between a status read before and one after each request. With
+  one dispatch thread and QNX's priority-ordered message delivery the expected maximum is 2
+  (one already taken before the request arrived, one before the second status read), whatever
+  the number of background clients:
+
+  | background clients at priority 10 | samples | background requests in between |
+  |---|---|---|
+  | 1 | 2000 | max 2 (0: 86, 1: 661, 2: 1253) |
+  | 4 | 2000 | max 2 (1: 27, 2: 1973) |
+
+  In an earlier run with 4 background clients, 1 of 2000 samples counted 3. The likely cause is
+  the host pausing the client's virtual CPU (that run also shows 10 ms stalls); it is reported,
+  not hidden. Timing in the same log, median of 2000 requests: 0.20 ms alone, 1.40 ms with one
+  background client and 1.46 ms with four. The wait is about one 64 KiB request (median
+  1.31 ms) and does not grow with the number of clients. The device cannot be pre-empted in the
+  middle of a request, so a smaller request size limit (`VCRYPTO_MAX_DATA`, 64 KiB) would
+  shorten that wait; it is not a driver option yet.
+  These numbers come from QEMU emulating x86_64 on an Arm64 laptop: they describe this VM, not
+  real hardware, and the tails (p99, max) include host noise.
 - **No busy-waiting.** A requester sleeps until the interrupt thread signals. A 100 ms watchdog
   re-checks the ring only if an interrupt were lost. The status page counts how each completion
   was found:
@@ -410,7 +442,7 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
 | `plugin/qcrypto_vcrypto.c` | qcrypto plugin, with reconnect after a driver restart |
 | `include/vcrypto.h` | the devctl ABI between the driver and its clients |
 | `tools/` | `vctest` (KAT, OpenSSL cross-check), `vcdemo` (qcrypto-only application), `vcota` (OTA use case), `vcguard` (learned guard) |
-| `tests/` | adversarial regression tests (`vcadv`, `vccombo`), the message fuzzer (`vcfuzz`) and the abuse generator (`vcabuse`) |
+| `tests/` | adversarial regression tests (`vcadv`, `vccombo`), the message fuzzer (`vcfuzz`), the abuse generator (`vcabuse`) and the timing of the driver (`vcbench`) |
 | `config/` | SLM configuration and the mkqnximage option `--vcrypto` |
 | `scripts/` | build/deploy loop, QEMU launchers, restart supervisor, scripted demo, guard experiments |
 | `codelab/` | [the codelab](codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md), in the Markdown format of the QNX codelabs repository |

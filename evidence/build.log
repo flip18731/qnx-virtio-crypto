@@ -1,6 +1,7 @@
 # Lines starting with # were added. Everything else is the unedited output of
 #   make clean; make; make ARCH=aarch64le     (QNX SDP 8.0 qcc, 11 Dec 2026)
 
+rm -rf build
 mkdir -p build/x86_64
 qcc -Vgcc_ntox86_64 -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -o build/x86_64/devc-vcrypto driver/main.c driver/vcrypto_hw.c driver/virtio_pci.c -lpci -lslog2
 qcc -Vgcc_ntox86_64 -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -o build/x86_64/vctest tools/vctest.c -lcrypto
@@ -12,7 +13,7 @@ qcc -Vgcc_ntox86_64 -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declara
 qcc -Vgcc_ntox86_64 -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -o build/x86_64/vcota tools/vcota.c -lqcrypto
 qcc -Vgcc_ntox86_64 -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -Iinclude -o build/x86_64/vcguard tools/vcguard.c -lm
 qcc -Vgcc_ntox86_64 -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -Iinclude -o build/x86_64/vcabuse tests/abuse.c
-exit status: 0
+qcc -Vgcc_ntox86_64 -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -Iinclude -o build/x86_64/vcbench tests/bench.c
 mkdir -p build/aarch64le
 qcc -Vgcc_ntoaarch64le -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -o build/aarch64le/devc-vcrypto driver/main.c driver/vcrypto_hw.c driver/virtio_pci.c -lpci -lslog2
 qcc -Vgcc_ntoaarch64le -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -o build/aarch64le/vctest tools/vctest.c -lcrypto
@@ -24,6 +25,5 @@ qcc -Vgcc_ntoaarch64le -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-decl
 qcc -Vgcc_ntoaarch64le -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -o build/aarch64le/vcota tools/vcota.c -lqcrypto
 qcc -Vgcc_ntoaarch64le -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -Iinclude -o build/aarch64le/vcguard tools/vcguard.c -lm
 qcc -Vgcc_ntoaarch64le -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -Iinclude -o build/aarch64le/vcabuse tests/abuse.c
-exit status: 0
-
-# 0 lines containing 'warning', 0 containing 'error:'; 10 programs in build/x86_64, 10 in build/aarch64le
+qcc -Vgcc_ntoaarch64le -O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration -fstack-protector-strong -std=gnu11 -D_QNX_SOURCE  -Iinclude -o build/aarch64le/vcbench tests/bench.c
+# 0 lines containing 'warning', 0 containing 'error:'; 11 programs in build/x86_64, 11 in build/aarch64le
