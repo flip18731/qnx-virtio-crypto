@@ -1,21 +1,22 @@
-# Timing of devc-vcrypto itself (this project's driver), QNX OS 8.0 x86_64 in QEMU, 11 Dec 2026
+# Timing of devc-vcrypto itself (this project's driver), QNX OS 8.0 x86_64 in QEMU, 11 Dec 2026 (interrupt service thread)
 # Host: QEMU 11.1 with TCG (x86_64 emulated on an Arm64 Windows laptop), 2 vCPUs, builtin crypto backend.
 # These numbers describe this emulated VM, not real hardware; the tails (p99, max) include host
 # scheduling noise. The 'counted' lines do not depend on timing.
 # ./vcbench size 2000 ; ./vcbench load 2000 1 ; ./vcbench load 2000 4
+pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
 # one client at priority 30, AES-128-CBC encrypt, one request at a time
-request     16 bytes         n=2000   min    115.1  median    248.3  p99    782.3  max   2190.9 us  failed 0
-request    256 bytes         n=2000   min     87.3  median    214.7  p99    753.0  max   3930.2 us  failed 0
-request   4096 bytes         n=2000   min    141.1  median    351.1  p99   1011.0  max   3745.1 us  failed 0
-request  65536 bytes         n=500    min    568.4  median   1310.7  p99   2285.7  max   3081.3 us  failed 0
+request     16 bytes         n=2000   min    125.4  median    273.2  p99    823.1  max   1777.8 us  failed 0
+request    256 bytes         n=2000   min    133.1  median    265.2  p99    698.5  max   1989.4 us  failed 0
+request   4096 bytes         n=2000   min    151.8  median    225.7  p99    899.5  max  28558.7 us  failed 0
+request  65536 bytes         n=500    min    570.6  median   1328.1  p99   2560.2  max   6402.7 us  failed 0
 # a client at priority 30 sends 64-byte requests; background clients at priority 10
 # send 64 KiB requests without pause. The device takes one request at a time.
-priority 30, alone           n=2000   min     81.9  median    199.6  p99    713.2  max   1199.5 us  failed 0
-priority 30, 1 x prio-10 load n=2000   min    101.5  median   1398.5  p99   2714.4  max   5487.1 us  failed 0
-priority 30, counted         n=2000   background requests in between: 0: 86, 1: 661, 2: 1253, 3+: 0 (max 2)
+priority 30, alone           n=2000   min     75.1  median    156.2  p99    618.6  max   3416.7 us  failed 0
+priority 30, 1 x prio-10 load n=2000   min    116.9  median    953.5  p99   3415.4  max  20941.6 us  failed 0
+priority 30, counted         n=2000   background requests in between: 0: 124, 1: 567, 2: 1309, 3+: 0 (max 2)
 # a client at priority 30 sends 64-byte requests; background clients at priority 10
 # send 64 KiB requests without pause. The device takes one request at a time.
-priority 30, alone           n=2000   min     83.4  median    175.9  p99    652.0  max   2205.7 us  failed 0
-priority 30, 4 x prio-10 load n=2000   min    117.5  median   1460.9  p99   3575.3  max  10396.0 us  failed 0
-priority 30, counted         n=2000   background requests in between: 0: 0, 1: 27, 2: 1973, 3+: 0 (max 2)
+priority 30, alone           n=2000   min    131.1  median    264.2  p99    744.8  max   1834.3 us  failed 0
+priority 30, 4 x prio-10 load n=2000   min    347.1  median   1490.9  p99   3589.7  max   8026.5 us  failed 0
+priority 30, counted         n=2000   background requests in between: 0: 5, 1: 25, 2: 1969, 3+: 1 (max 3)
 exit 0

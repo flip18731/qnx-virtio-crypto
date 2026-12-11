@@ -3,8 +3,9 @@
  *
  * Requests are built in a physically contiguous bounce buffer and handed to
  * the device as descriptor chains. Completion is signalled by the device's
- * INTx interrupt, which a dedicated thread receives with
- * InterruptAttachEvent()/InterruptWait() (no code runs in kernel ISR context).
+ * INTx interrupt, which a dedicated interrupt service thread receives with
+ * InterruptAttachThread()/InterruptWait() (no code runs in kernel ISR context).
+ * If the kernel refuses that, the thread falls back to InterruptAttachEvent().
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -104,12 +105,24 @@ static void *irq_thread(void *arg)
        needs only the interrupt ability, not port I/O */
     (void)ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)_NTO_IO_LEVEL_NONE);
 #endif
-    struct sigevent ev;
-    SIGEV_INTR_INIT(&ev);
-    int id = InterruptAttachEvent(dev->vp.irq, &ev, _NTO_INTR_FLAGS_TRK_MSK);
+    /* An interrupt service thread (IST) is the method the QNX 8.0 programmer's
+       guide prefers: the kernel masks the interrupt and makes this thread ready,
+       with no event to deliver. The attach must come from this thread, which then
+       may block only in InterruptWait(). The first attach unmasks the interrupt. */
+    const char *how = "interrupt service thread";
+    int id = InterruptAttachThread(dev->vp.irq, 0);
+    if (id == -1) {
+        log_err("InterruptAttachThread(irq %d) failed: %s - trying InterruptAttachEvent",
+                dev->vp.irq, strerror(errno));
+        struct sigevent ev;
+        SIGEV_INTR_INIT(&ev);
+        id = InterruptAttachEvent(dev->vp.irq, &ev, _NTO_INTR_FLAGS_TRK_MSK);
+        how = "interrupt event";
+    }
     pthread_mutex_lock(&dev->lock);
     dev->irq_id = id;
     dev->irq_state = (id == -1) ? -1 : 1;
+    dev->irq_how = (id == -1) ? "polled" : how;
     pthread_cond_broadcast(&dev->cond);
     pthread_mutex_unlock(&dev->lock);
     if (id == -1) {
@@ -117,10 +130,11 @@ static void *irq_thread(void *arg)
                 dev->vp.irq, strerror(errno));
         return NULL;
     }
-    log_info("attached to IRQ %d", dev->vp.irq);
+    log_info("attached to IRQ %d (%s)", dev->vp.irq, how);
     for (;;) {
         if (InterruptWait(0, NULL) == -1) {
             if (errno == EINTR) continue;
+            if (dev->closing) return NULL;  /* InterruptDetach() at shutdown */
             /* never spin on a persistent error at FIFO priority: the thread
                stops and requesters switch to polling every POLL_MS */
             log_err("InterruptWait failed: %s - interrupt thread stops, completions are polled", strerror(errno));

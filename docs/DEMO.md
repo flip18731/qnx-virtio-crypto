@@ -4,7 +4,7 @@ The video is rendered, not screen-recorded: [`video/render.html`](../video/rende
 back terminal output that was recorded on the QNX target (`video/rec/*.tsv`, one line per
 output line with its timestamp) and `video/build.js` turns it into frames. Every terminal line
 in the video comes from such a recording; captions and callouts are added on top. The title card
-says so. All recordings were made on 11 Dec 2026 with the final driver; the video is 2:57 long. The code
+says so. All recordings were made on 11 Dec 2026; the video is 2:57 long. They were made just before the driver's interrupt thread moved from `InterruptAttachEvent()` to `InterruptAttachThread()`, so the status line on screen reads `irq 10` without the method that the current driver prints after it. The same scenes were run again with the current driver; see `evidence/`. The code
 excerpts in "Under the hood" are cut from the sources at build time.
 
 Rules for the video:

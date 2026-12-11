@@ -88,7 +88,7 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
   driver building blocks of QNX SDP 8.0, the same ones those DDKs use:
   - `libpci` / `pci-server` for discovery and BAR mapping;
   - the resource-manager framework (`resmgr`, `iofunc`, `dispatch`) for `/dev/vcrypto`;
-  - the kernel's interrupt and physical-memory APIs (`InterruptAttachEvent`, `InterruptWait`,
+  - the kernel's interrupt and physical-memory APIs (`InterruptAttachThread`, `InterruptWait`,
     `mmap(MAP_PHYS)`, `mem_offset64`).
 
   The organisers confirmed on the hackathon forum that a driver built this way, on the
@@ -177,7 +177,7 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
 | | `virtio_mmio_find` | the same device on AArch64 without PCI |
 | | `dma_alloc` | `mmap(MAP_PHYS\|MAP_ANON)` + `mem_offset64`, uncached on non-x86 |
 | | `vq_submit`, `vq_poll_used` | the split virtqueue, with memory barriers |
-| [`driver/vcrypto_hw.c`](driver/vcrypto_hw.c) | `irq_thread` | `InterruptAttachEvent` + `InterruptWait` in a `SCHED_FIFO` thread; ISR ack and `InterruptUnmask` |
+| [`driver/vcrypto_hw.c`](driver/vcrypto_hw.c) | `irq_thread` | `InterruptAttachThread` + `InterruptWait`: an interrupt service thread at `SCHED_FIFO`; ISR ack and `InterruptUnmask` |
 | | `submit_and_wait` | kick and sleep until the interrupt thread signals; device timeout marks the device broken |
 | | `vcrypto_hw_reclaim` | a new instance destroys the sessions a killed one left in the device |
 | | `vcrypto_hw_close` | orderly shutdown: destroy sessions, reset the device, turn off bus mastering |
@@ -255,7 +255,7 @@ virtio-mmio transport (`devc-vcrypto -M qemu-virt`); see [docs/AARCH64.md](docs/
 | **Microkernel fault isolation** | Scene 4 of the demo: the driver is killed with `SIGSEGV`, then with `SIGKILL`, while an application encrypts. The supervisor restarts it, and the plugin reconnects, re-keys and keeps its CBC chaining state.<br><br>Result: **200/200 round trips correct** across both crashes. |
 | **Least privilege** | After initialisation the driver keeps only the `interrupt` ability (`procmgr_ability`, locked); port I/O is denied too. On x86, libpci needs port I/O for PCI config space: only the signal thread keeps that I/O privilege level, for the orderly shutdown, and it never handles a client message. The thread that parses client messages and the interrupt thread give it up before the driver is ready. With `-U uid:gid` it also stops running as root.<br><br>The node is `0660`, owned by that uid/gid. See [Security model](#security-model). |
 | **libpci / pci-server** | `pci_device_find/attach(EXCLUSIVE)`, BAR mapping through `pci_device_map_as`, a walk of the virtio vendor capabilities through `pci_device_cfg_rd*`, and bus mastering. Bus mastering is turned off again on shutdown. |
-| **Interrupts** | `InterruptAttachEvent` + `InterruptWait` in a dedicated `SCHED_FIFO` thread (priority 63, the highest unprivileged priority; set with `-P`). It acknowledges through the ISR register, calls `InterruptUnmask` (`_NTO_INTR_FLAGS_TRK_MSK`) and reads the ISR register once more, so a completion during the unmask cannot leave the line stuck. No code runs in kernel ISR context.<br><br>The QNX 8.0 programmer's guide calls an interrupt service thread (`InterruptAttachThread()`) the preferred method and attaching an event, as done here, the alternative ([docs](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.prog/topic/inthandler_Thread_or_Event.html)). Both keep driver code out of kernel ISR context. Moving to an interrupt service thread is on the roadmap. |
+| **Interrupts** | An interrupt service thread: `InterruptAttachThread` + `InterruptWait` in a dedicated `SCHED_FIFO` thread (priority 63, the highest unprivileged priority; set with `-P`). The QNX 8.0 programmer's guide calls this the preferred method ([docs](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.prog/topic/inthandler_Thread_or_Event.html)). The thread acknowledges through the ISR register, calls `InterruptUnmask` and reads the ISR register once more, so a completion during the unmask cannot leave the line stuck. No code runs in kernel ISR context.<br><br>If the kernel refuses the attach, the thread falls back to `InterruptAttachEvent`, and then to polling. The status page shows which one is in use: `irq 10 (interrupt service thread)`. |
 | **Physical memory for DMA** | `mmap(MAP_PHYS\|MAP_ANON)` + `mem_offset64()` for the rings and the bounce buffer. The memory is uncached on non-x86. Keys and plaintext are wiped from the bounce buffer and the receive buffer after every request, including on error paths. |
 | **qcrypto plugin API** | `qcrypto_plugin_ops`, `register_algorithm()`, and the cipher ops `init/encrypt/decrypt/final`. Algorithms are registered only if the device advertises them in `cipher_algo_l`.<br><br>When a context is re-initialised with the same key and direction, it keeps its device session. |
 | **qcrypto.conf tags** | Per-program routing: `vcrypto tags=hw` / `openssl-3 tags=*`. If the driver isn't running, the plugin registers nothing and qcrypto falls through to software. |
@@ -387,14 +387,16 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
 
   | background clients at priority 10 | samples | background requests in between |
   |---|---|---|
-  | 1 | 2000 | max 2 (0: 86, 1: 661, 2: 1253) |
-  | 4 | 2000 | max 2 (1: 27, 2: 1973) |
+  | 1 | 2000 | max 2 (0: 124, 1: 567, 2: 1309) |
+  | 4 | 2000 | 1 sample at 3, the rest at most 2 (0: 5, 1: 25, 2: 1969, 3: 1) |
 
-  In an earlier run with 4 background clients, 1 of 2000 samples counted 3. The likely cause is
-  the host pausing the client's virtual CPU (that run also shows 10 ms stalls); it is reported,
-  not hidden. Timing in the same log, median of 2000 requests: 0.20 ms alone, 1.40 ms with one
-  background client and 1.46 ms with four. The wait is about one 64 KiB request (median
-  1.31 ms) and does not grow with the number of clients. The device cannot be pre-empted in the
+  So the expectation held in 3999 of 4000 samples. With 4 background clients, 1 of 2000 samples
+  counted 3, and this happened in an earlier run with the previous interrupt code as well. My
+  best explanation is the host pausing the client's virtual CPU between its two messages (the
+  same log shows stalls of 8 to 28 ms); I have not proven it. Timing in the same log, median of
+  2000 requests: 0.16 ms alone, 0.95 ms with one background client and 1.49 ms with four. With
+  four clients the device is never idle, so the wait is about one 64 KiB request (median
+  1.33 ms) plus the client's own request. The device cannot be pre-empted in the
   middle of a request, so a smaller request size limit (`VCRYPTO_MAX_DATA`, 64 KiB) would
   shorten that wait; it is not a driver option yet.
   These numbers come from QEMU emulating x86_64 on an Arm64 laptop: they describe this VM, not
@@ -487,7 +489,7 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
 2. **SMMU.** Use `smmuman` to restrict device DMA to the driver's buffers, and negotiate
    `VIRTIO_F_ACCESS_PLATFORM`.
 3. **Multi-queue and MSI-X.** One data queue per CPU, several requests in flight, a thread
-   pool in the resource manager, and an interrupt service thread (`InterruptAttachThread()`).
+   pool in the resource manager.
 4. **AEAD and hash.** AES-GCM and SHA-2 through the same plugin, so TLS and SecOC can use them.
 5. **Key handles.** virtio-crypto sessions are created from raw keys, so the guest sees every
    key it uses. Keys that must stay inside an HSM need the session request to carry a key ID.

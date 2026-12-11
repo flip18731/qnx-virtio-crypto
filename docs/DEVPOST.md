@@ -90,7 +90,7 @@ Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers re
   I/O and UART, I2C, SPI, HID, touch, network, CAN and Screen. There is no DDK class for virtio
   or crypto devices, so the driver is built on the documented driver building blocks of
   QNX SDP 8.0: `libpci`/`pci-server`, the resource-manager framework, and the kernel's
-  interrupt (`InterruptAttachEvent`, `InterruptWait`) and physical-memory APIs
+  interrupt (`InterruptAttachThread`, `InterruptWait`) and physical-memory APIs
   (`mmap(MAP_PHYS)`, `mem_offset64`). The organisers confirmed on the hackathon forum that a
   driver built this way fits Low-level Software ([forum thread](https://qnx.devpost.com/forum_topics/45999-does-a-driver-built-on-the-resource-manager-framework-without-a-ddk-library-fit-low-level-software)).
 - **Why not a devcrypto plugin?** QNX 8.0 also has `devcrypto` (`/dev/crypto`) with a plugin
@@ -125,7 +125,7 @@ QNX SDP 8.0 and `qcc`, QEMU with its built-in virtio-crypto backend.
   - [`driver/virtio_pci.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/virtio_pci.c): `virtio_pci_find` with libpci and the virtio capability walk;
     `virtio_mmio_find` for AArch64; `dma_alloc` with `mmap(MAP_PHYS)` + `mem_offset64`; split
     virtqueues.
-  - [`driver/vcrypto_hw.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/vcrypto_hw.c): `irq_thread` with `InterruptAttachEvent`/`InterruptWait` at
+  - [`driver/vcrypto_hw.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/vcrypto_hw.c): `irq_thread`, an interrupt service thread (`InterruptAttachThread`/`InterruptWait`) at
     `SCHED_FIFO`; `submit_and_wait`; `vcrypto_hw_reclaim` after a crash.
   - [`driver/main.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/main.c): the resource manager with a custom OCB; `devctl_checked` and
     `devctl_handler` validate every request and answer with `MsgReplyv`; `drop_privileges`

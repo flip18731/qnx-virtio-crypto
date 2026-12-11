@@ -25,7 +25,7 @@ application keep going.
 * How a QNX driver finds and owns a PCI device with `libpci`
 * How to get DMA memory with `mmap(MAP_PHYS)` and `mem_offset64()`
 * How a split virtqueue works, and which memory barriers it needs
-* How to handle interrupts in a thread with `InterruptAttachEvent()` / `InterruptWait()`
+* How to handle interrupts in an interrupt service thread with `InterruptAttachThread()` / `InterruptWait()`
 * How to publish a `/dev` node as a resource manager with per-client state
 * How priority inheritance through message passing looks in a driver
 * How to drop privileges with `procmgr_ability()`
@@ -249,7 +249,7 @@ On the target:
 # ./devc-vcrypto -U 100:100 -G 101
 # cat /dev/vcrypto
 devc-vcrypto: virtio-crypto driver for QNX OS 8.0
-pci            : B0:D5:F0 (1af4:1054) irq 10
+pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
 device status  : ready
 services       : 0x7 (cipher)
 cipher algos   : aes-cbc 
@@ -465,13 +465,13 @@ Duration: 8:00
 **Goal:** sleep until the device is done, instead of polling.
 
 QNX lets an ordinary thread wait for an interrupt, so no driver code runs in kernel ISR
-context:
+context. The QNX 8.0 programmer's guide prefers an *interrupt service thread*: the thread
+attaches itself with `InterruptAttachThread()` and then blocks only in `InterruptWait()`:
 
 ```c
 /* driver/vcrypto_hw.c, irq_thread(): runs at SCHED_FIFO priority 63 (-P) */
-struct sigevent ev;
-SIGEV_INTR_INIT(&ev);
-int id = InterruptAttachEvent(dev->vp.irq, &ev, _NTO_INTR_FLAGS_TRK_MSK);
+int id = InterruptAttachThread(dev->vp.irq, 0);   /* this thread becomes the IST */
+if (id == -1) { … InterruptAttachEvent() as a fallback … }
 …
 for (;;) {
     if (InterruptWait(0, NULL) == -1) { … }     /* the kernel has masked the interrupt */
@@ -510,8 +510,9 @@ completions    : 15 at once, 703 woken by interrupt, 0 by the lost-interrupt wat
 > by the way they were found. Reading the ISR status once more after the unmask fixed it.
 
 Three rules for this thread:
-* **Attach the interrupt before dropping privileges.** `InterruptAttachEvent()` needs the
-  `interrupt` ability.
+* **Attach the interrupt before dropping privileges.** `InterruptAttachThread()` needs the
+  `interrupt` ability, and the attach must come from the thread that waits. The driver waits
+  until the thread reports the attach before it calls `procmgr_ability()`.
 * **Never spin on an `InterruptWait()` error at FIFO priority.** The driver stops the thread
   and falls back to polling every millisecond.
 * **Choose its priority on purpose (`-P`).** The default is 63, the highest priority an
@@ -521,10 +522,10 @@ Three rules for this thread:
 > aside positive
 >
 > The QNX 8.0 programmer's guide calls an interrupt service thread (`InterruptAttachThread()`)
-> the preferred method, and attaching an event (`InterruptAttachEvent()`, used here) the
-> alternative; see [Handling the interrupt: thread or event?](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.prog/topic/inthandler_Thread_or_Event.html).
-> Both keep driver code out of kernel ISR context. For a new driver, start with
-> `InterruptAttachThread()`.
+> the preferred method, and attaching an event (`InterruptAttachEvent()`) the alternative; see
+> [Handling the interrupt: thread or event?](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.prog/topic/inthandler_Thread_or_Event.html).
+> The driver uses the thread and keeps the event only as a fallback.
+> `cat /dev/vcrypto` says which one is active on its `irq` line, for example `irq 10 (interrupt service thread)`.
 
 ---
 
@@ -824,7 +825,7 @@ Problems you may hit when you write your own driver:
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `mmap(MAP_PHYS)` or `InterruptAttachEvent()` fails with `EPERM` | privileges were dropped too early | do both before `procmgr_ability()` |
+| `mmap(MAP_PHYS)` or `InterruptAttachThread()` fails with `EPERM` | privileges were dropped too early | do both before `procmgr_ability()` |
 | The device never completes; the requester times out | missing barrier before the doorbell, or bus mastering off | `vio_mb()` before the kick; check `PCI_CMD_BUSMASTER` |
 | Works on x86, corrupt data on Arm | cached DMA memory or missing outer-shareable barriers | `PROT_NOCACHE` on non-x86, `dmb oshst`/`dmb oshld` |
 | Interrupts stop under load; only the watchdog finds completions | a completion between the ISR read and the unmask left the line high | read the ISR status again after `InterruptUnmask()` |

@@ -2,14 +2,18 @@
 # image: scripts/mkimage-aarch64.sh, booted with scripts/start-qemu-aarch64.ps1; see docs/AARCH64.md
 
 
-=== 1. QNX 8.0 on AArch64: the virtio-crypto device on virtio-mmio, driver attaches (least privilege) ===
+[1;36m=== 1. QNX 8.0 on AArch64: the virtio-crypto device on virtio-mmio, driver attaches (least privilege) ===[0m
+# 
+# 
 QNX localhost 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
+# 
 [1] 217090
-crw-rw----  1 100 100 0,   1 2026-12-11 16:50 /dev/vcrypto
+# 
+crw-rw----  1 100 100 0,   1 2026-12-11 19:54 /dev/vcrypto
      pid name                                                                                    uid 
   241675 ./devc-vcrypto                                                                          100 
 devc-vcrypto: virtio-crypto driver for QNX OS 8.0
-virtio-mmio    : 0xa003e00 irq 79
+virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
 device status  : ready
 services       : 0x7 (cipher)
 cipher algos   : aes-cbc 
@@ -18,13 +22,14 @@ sessions open  : 0
 requests       : 0
 bytes          : 0
 errors         : 0
-interrupts     : 250
-completions    : 6 at once, 250 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+interrupts     : 254
+completions    : 2 at once, 254 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
 clients        : 2 tracked, 0 limited by a monitor, 0 under a learned quota, 0 untracked opens
 monitor        : none, model version >= 0
 uptime         : 3 s
 
-=== 2. Correctness: NIST SP 800-38A vectors + device == OpenSSL ===
+[1;36m=== 2. Correctness: NIST SP 800-38A vectors + device == OpenSSL ===[0m
+# 
 [SKIP] F.1.1 ECB-AES128  algorithm not offered by this device
 [PASS] F.2.1 CBC-AES128  encrypt ok, decrypt ok
 [PASS] F.2.5 CBC-AES256  encrypt ok, decrypt ok
@@ -39,7 +44,8 @@ KAT: 0 failed
 [SKIP] aes-256-ctr  not offered by the device
 cross-check: 0/75 requests failed
 
-=== 3. qcrypto apps, routed to the device or to software by qcrypto.conf tags ===
+[1;36m=== 3. qcrypto apps, routed to the device or to software by qcrypto.conf tags ===[0m
+# 
 # qcrypto configuration for the demo (QCRYPTO_CONF=/tmp/vc/qcrypto.conf).
 # Requests tagged "hw" go to the virtio-crypto device; everything else to OpenSSL.
 vcrypto    tags=hw
@@ -48,17 +54,18 @@ tag "hw" -> plugin vcrypto, tag "sw" -> plugin openssl-3
 [PASS] aes-128-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-128-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-128-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-[PASS] aes-128-cbc in place, chunk=1180   hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+[PASS] aes-128-cbc in place, chunk=32418  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
 [PASS] aes-192-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-192-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-192-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-[PASS] aes-192-cbc in place, chunk=4952   hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+[PASS] aes-192-cbc in place, chunk=22131  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
 [PASS] aes-256-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-256-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-256-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-[PASS] aes-256-cbc in place, chunk=16936  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+[PASS] aes-256-cbc in place, chunk=9454   hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
 
-=== 4. Driver crashes twice under load - the app never notices ===
+[1;36m=== 4. Driver crashes twice under load - the app never notices ===[0m
+# 
 [2] 307203
 round trip   50: ok (0 failed so far)
 >>> slay -s SEGV devc-vcrypto
@@ -75,20 +82,21 @@ devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
      pid name                                                                             
   409603 ./devc-vcrypto                                                                   
 
-=== 5. Real time: interrupt-driven completions, priority inheritance through message passing ===
+[1;36m=== 5. Real time: interrupt-driven completions, priority inheritance through message passing ===[0m
 [2] + Done (1)             ( sleep 2 ; echo ">>> slay -s SEGV devc-vcrypto
+# 
 devc-vcrypto: virtio-crypto driver for QNX OS 8.0
-virtio-mmio    : 0xa003e00 irq 79
+virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
 device status  : ready
 services       : 0x7 (cipher)
 cipher algos   : aes-cbc 
 max key / req  : 64 bytes / 65536 bytes (device: 1048576)
 sessions open  : 0
-requests       : 1358
-bytes          : 4221088
+requests       : 1220
+bytes          : 3524128
 errors         : 0
-interrupts     : 2049
-completions    : 53 at once, 2001 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+interrupts     : 1875
+completions    : 39 at once, 1837 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
 clients        : 3 tracked, 0 limited by a monitor, 0 under a learned quota, 0 untracked opens
 monitor        : none, model version >= 0
 uptime         : 4 s
@@ -96,7 +104,8 @@ uptime         : 4 s
 [PASS] P2 client at priority 7: measured driver thread priority 7: requests ok=y, sent at 7, driver thread ran at 7
 summary: 2 pass, 0 fail
 
-=== 6. Hostile clients: malformed requests, session abuse, combine messages, concurrency, fuzzing ===
+[1;36m=== 6. Hostile clients: malformed requests, session abuse, combine messages, concurrency, fuzzing ===[0m
+# 
 summary: 54 pass, 0 fail
 [PASS] S7 one process cannot starve others of device sessions: hog got 64, other process rc=0(No error)
 [PASS] S7b after hog closes, create works again: rc=0(No error)
@@ -109,19 +118,22 @@ summary: 9 pass, 0 fail
 [PASS] C3 sessions_open back to baseline after churn+SIGKILL of churner: base=0 now=0
 summary: 3 pass, 0 fail
 summary: 1 pass, 0 fail
+# 
 [PASS] F1 no fuzzer process hung or crashed: 0 of 4
 [PASS] F2 every oracle request during fuzzing == OpenSSL: 0 processes saw a wrong result
 [PASS] F3 driver never restarted: pid before 409603, after 409603
 [PASS] F4 device sessions back to baseline: before 0, after 0
 [PASS] F5 driver still correct after fuzzing: 0 of 20 requests wrong
-summary: 5 pass, 0 fail (100000 messages in total, seed 1797007830)
+summary: 5 pass, 0 fail (100000 messages in total, seed 1797018893)
 sessions open  : 0
 errors         : 0
      pid name                                                                             
   409603 ./devc-vcrypto                                                                   
 
-=== 7. Use case: OTA update - authenticate, decrypt on the device, survive two driver crashes, reject tampering ===
+[1;36m=== 7. Use case: OTA update - authenticate, decrypt on the device, survive two driver crashes, reject tampering ===[0m
+# 
 sealed update.img -> update.sealed: 12582912 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
+# 
 authenticated: HMAC-SHA256 ok (tag sw), 12582912-byte image
 decrypting on vcrypto (tag hw)
 2 MiB decrypted
@@ -133,12 +145,15 @@ decrypting on vcrypto (tag hw)
 10 MiB decrypted
 12 MiB decrypted
 installed installed.img: 12582912 bytes
+# 
 vcrypto-supervise: devc-vcrypto exited (status 139), restart #3
 devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
 vcrypto-supervise: devc-vcrypto exited (status 137), restart #4
 devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
-6923f6fda5d694bb1a2e561383199128def376ee0d90ee349cd56c61dd9a3547  update.img
-6923f6fda5d694bb1a2e561383199128def376ee0d90ee349cd56c61dd9a3547  installed.img
+f6651330166a6980670715dee48194ff00a164fe50de784fcaee605f39181641  update.img
+f6651330166a6980670715dee48194ff00a164fe50de784fcaee605f39181641  installed.img
+# 
 >>> flip one byte of the sealed image
 REJECTED: authentication failed, the image was modified. Nothing was written.
 ls: tampered.img*: No such file or directory
+# 

@@ -363,7 +363,7 @@ static int status_text(char *buf, size_t n)
     pthread_mutex_lock(&g_dev.lock);
     int len = snprintf(buf, n,
         "devc-vcrypto: virtio-crypto driver for QNX OS 8.0\n"
-        "%s irq %d\n"
+        "%s irq %d (%s)\n"
         "device status  : %s\n"
         "services       : 0x%x%s\n"
         "cipher algos   : %s\n"
@@ -377,7 +377,7 @@ static int status_text(char *buf, size_t n)
         "clients        : %u tracked, %u limited by a monitor, %u under a learned quota, %u untracked opens\n"
         "monitor        : %s, model version >= %u\n"
         "uptime         : %ld s\n",
-        where, g_dev.vp.irq,
+        where, g_dev.vp.irq, g_dev.irq_how ? g_dev.irq_how : "polled",
         (g_dev.cfg.status & 1u) ? "ready" : "NOT READY",
         g_dev.cfg.crypto_services, (g_dev.cfg.crypto_services & 1u) ? " (cipher)" : "",
         algos, g_dev.cfg.max_cipher_key_len,

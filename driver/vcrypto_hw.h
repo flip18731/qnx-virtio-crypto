@@ -57,6 +57,7 @@ typedef struct {
     uint32_t            sessions_open;
     uint64_t            sids[VCRYPTO_MAX_SESSIONS];  /* every open device session */
     int                 irq_state;  /* 0 starting, 1 attached, -1 polling only */
+    const char         *irq_how;    /* "interrupt service thread", "interrupt event" or "polled" */
     int                 closing;
     int                 inflight;   /* a request is waiting for the device */
     volatile int        broken;     /* ring state unknown after a device timeout */
