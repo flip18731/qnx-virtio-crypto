@@ -113,19 +113,20 @@ function terminal(lines, t, o) {
   text('#', ox, oy, `600 ${fs}px ${MONO}`, C.blue); text(typed, ox + fs * 1.15, oy, `400 ${fs}px ${MONO}`, C.ink);
   const cmdDone = t > tStart + cmd.length / cps + .15;
   if (!vis.length && (Math.floor(t * 2.2) % 2 === 0 || !cmdDone)) { g.fillStyle = C.ink; g.fillRect(ox + fs * 1.15 + g.measureText(typed).width + 2, oy - fs * .8, fs * .55, fs * 1.0); }
-  const rowY = [];
+  const rowY = [], rowEnd = [];
   vis.forEach((l, i) => {
     const a = ease((t - l.at) / .14), ly = oy + (i + 1) * lh + (1 - a) * 5, p = paint(l.s); rowY.push(ly);
     if (p.mark) { g.save(); g.globalAlpha = .10 * a; g.fillStyle = p.mark; g.fillRect(x + 1, ly - fs * 1.02, w - 2, lh); g.globalAlpha = a; g.fillRect(x + 1, ly - fs * 1.02, 3, lh); g.restore(); }
     let cx = ox; g.save(); g.globalAlpha = a; g.font = `400 ${fs}px ${MONO}`;
     for (const [s, col] of p.segs) { g.fillStyle = col; g.fillText(s, cx, ly); cx += g.measureText(s).width; }
-    g.restore();
+    rowEnd.push(cx); g.restore();
   });
   // callouts: a labelled pill at the right edge of a key line
   for (const c of (o.callouts || [])) {
     const i = vis.findIndex(l => c.re.test(l.s)); if (i < 0) continue;
     const a = ease((t - vis[i].at - (c.delay ?? .5)) / .35); if (a <= 0) continue;
     const f = `600 15px ${SANS}`, pw = tw(c.label, f) + 34;
+    if (rowEnd[i] > x + w - pw - 38) continue; // never cover terminal text
     pill(c.label, x + w - pw - 26 + (1 - a) * 16, rowY[i] - fs * .32, c.color || C.blue, a);
   }
   g.restore();
@@ -171,8 +172,10 @@ function rail(T, total, chapters, a) {
   g.save(); g.globalAlpha = a;
   g.fillStyle = C.line; g.fillRect(x, y, w, 2);
   g.fillStyle = C.blue; g.fillRect(x, y, w * clamp(T / total, 0, 1), 2);
+  let end = -Infinity; // labels never overlap: a label that would touch the previous one moves right
   chapters.forEach(c => { const cx = x + w * c.t / total, on = T >= c.t; g.fillStyle = on ? C.blue : C.dim; g.fillRect(cx - 1, y - 5, 2, 12);
-    text(c.label, cx + 8, y + 26, `500 14px ${SANS}`, on ? C.mute : C.dim, 'left', 1, 1); });
+    const f = `500 14px ${SANS}`, lx = Math.max(cx + 8, end + 18); end = lx + tw(c.label, f) + c.label.length;
+    text(c.label, lx, y + 26, f, on ? C.mute : C.dim, 'left', 1, 1); });
   g.restore();
 }
 
@@ -328,7 +331,7 @@ function build() {
     [/^\[(PASS|FAIL)\] F1/, 'A fuzzer sends 100 000 random messages and checks five invariants: no hang, correct results, no restart, no leak, still serving. A separate run sent 1 000 000.'],
     [/^sessions open/, 'All 47 failure modes are documented with the test or review that covers them: docs/SAFETY.md.']],
     { label: 'Robustness', fs: 18, step: .24, pauses: [[/^\[PASS\] S7 /, .6], [/combine message with 16/, 1.2], [/^\[PASS\] C2/, 1.0], [/^\[(PASS|FAIL)\] F1/, 2.0], [/^sessions open/, 1.6]], hold: 2.5,
-      callouts: [{ re: /hog got 64/, label: 'quota holds' }, { re: /4000 parts rejected/, label: 'driver alive', color: C.pass }, { re: /^summary: 5 pass/, label: '100 000 fuzzed messages', color: C.pass }] });
+      callouts: [{ re: /S7c sessions_open/, label: 'no session leak' }, { re: /4000 parts rejected/, label: 'driver alive', color: C.pass }, { re: /^summary: 5 pass/, label: '100 000 fuzzed messages', color: C.pass }] });
 
   // the learned guard (scene 9), shortened to what the story needs; every line is from the recording
   D.scene9g = D.scene9.filter(r => !/^\[PASS\] selftest|^vcabuse churn|^vcabuse hoard: done|^--- vcdemo/.test(r.s))
