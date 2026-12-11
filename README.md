@@ -13,7 +13,8 @@ it crashes inside a monolithic kernel, the whole system goes down.
 **The result.**
 - `devc-vcrypto`, a QNX 8.0 driver for virtio-crypto, on **x86_64 (PCI)** and **AArch64 (virtio-mmio)**.
 - **Unchanged applications** use it: a plugin connects it to QNX's own crypto library
-  (qcrypto), and one line in `qcrypto.conf` moves a program onto the device.
+  (qcrypto), and one line in `qcrypto.conf` moves a program onto the device. (An application
+  that asks qcrypto for no tag is matched by its program name.)
 - **The driver can crash during a request.** QNX restarts it as an ordinary process, it cleans
   up the device, and the application keeps running with correct output. Scene 7 of the demo
   installs an encrypted, authenticated update while the driver is killed twice; the installed
@@ -60,8 +61,10 @@ a real run from scratch.
 Five QNX decisions do the real work here:
 
 1. **A driver is an ordinary process.** When it crashes, QNX reclaims its memory and pci-server
-   releases its device; a supervisor or QNX SLM starts a fresh one. Applications see one reconnect, not a
-   system reset (scenes 4, 7, 8).
+   releases its device; a supervisor or QNX SLM starts a fresh one, which resets the device.
+   Applications see one reconnect, not a system reset (scenes 4, 7, 8). This is process-level
+   isolation: without an SMMU, nothing stops a device DMA that is still pending at the moment of
+   a hard crash (see [Limitations](#limitations)).
 2. **Message passing is the only link.** Applications and driver share no memory. Each request
    is one `devctlv()` message, and the driver's thread runs at the priority of the client it
    serves (priority inheritance, measured in scene 5).
@@ -118,7 +121,8 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
 - **Vehicles consolidate.** Cars and machines are moving from dozens of control units to a few
   large SoCs. Several operating systems run on them side by side under a hypervisor, and the
   guests still need crypto:
-  - authenticated and encrypted OTA updates (UN R156 asks for a secure update process);
+  - authenticated and encrypted OTA updates (UN R156 asks that the authenticity and integrity
+    of updates be protected; it does not require encryption or crypto hardware);
   - message authentication such as AUTOSAR SecOC;
   - TLS to back-end services;
   - storage encryption.
@@ -161,7 +165,7 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
 |---|---|---|
 | Driver in its own process, plugin talks to it only by messages | A driver fault cannot corrupt an application, and the driver can be restarted under load (scenes 4, 7, 8) | One message round trip per request |
 | Bounce buffer instead of mapping client memory for DMA | The device never sees application memory; keys and data are wiped after each request | One copy per request |
-| One request in flight per device | Simple, provably correct ordering for CBC chaining and session state | No parallelism inside the device (roadmap: multi-queue) |
+| One request in flight per device | Simple, easy-to-check ordering of requests and session state. A deliberate simplification: CBC needs ordering only within one session, not across all of them | No parallelism inside the device (roadmap: multi-queue) |
 | Exit on device timeout instead of recovering in place | After a timeout the ring state is unknown; a fresh instance resets the device | A restart, which the plugin hides from applications |
 | The learned guard can only tighten, through the driver | A wrong or compromised model can make the service stricter for one client, never weaker | False positives are sticky until the process exits |
 
@@ -287,8 +291,10 @@ The full log of one run of all nine demo scenes is in [`evidence/demo-run.log`](
     atomically while the driver is killed twice (`SIGSEGV`, `SIGKILL`).
   - The installed image has the same SHA-256 as the original.
   - A copy with one flipped byte is rejected and nothing is written.
-  - The decrypt pass computes the HMAC again over the bytes it decrypts, so a file changed after
-    the check is rejected too.
+  - The HMAC covers the header, IV and ciphertext and is checked, with a secret key, against the
+    tag at the end of the image. The decrypt pass computes it again over exactly the bytes it
+    decrypts and must get the same verified value, so a file changed after the check is rejected
+    too.
 - **Production start-up** (scene 8): QNX SLM starts the driver from
   [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml), restarts it after `SIGSEGV` and
   `SIGKILL` (150/150 round trips correct), and stops it in order with `slmctl`.
@@ -367,7 +373,8 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
   little per interrupt: read the ISR status, unmask, wake the requester.
 - **Serialisation.** There is one request in flight per device: one data queue and one dispatch
   thread. A high-priority client waits at most for the request that is already on the device;
-  the request size limit (64 KiB, `max key / req` on the status page) bounds that wait.
+  the request size limit (64 KiB, `max key / req` on the status page; the driver refuses larger
+  requests) bounds that wait.
   Two exceptions issue several control requests in a row: a monitor's revocation (at most 63
   session destroys) and the start-up reclaim after a crash.
 - **Measured** (`tests/bench.c`, log: [`evidence/bench-run.log`](evidence/bench-run.log)).
@@ -391,7 +398,9 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
   middle of a request, so a smaller request size limit (`VCRYPTO_MAX_DATA`, 64 KiB) would
   shorten that wait; it is not a driver option yet.
   These numbers come from QEMU emulating x86_64 on an Arm64 laptop: they describe this VM, not
-  real hardware, and the tails (p99, max) include host noise.
+  real hardware, and the tails (p99, max) include host noise. They show priority-ordered
+  service with a measured blocking bound in this setup; they are not a worst-case execution
+  time analysis and not a hard real-time guarantee.
 - **No busy-waiting.** A requester sleeps until the interrupt thread signals. A 100 ms watchdog
   re-checks the ring only if an interrupt were lost. The status page counts how each completion
   was found:

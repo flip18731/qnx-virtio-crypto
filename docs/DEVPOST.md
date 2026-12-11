@@ -25,7 +25,7 @@ crashing driver takes the whole system down.
   (virtio-mmio). It runs as an ordinary user-space process and publishes `/dev/vcrypto`.
 - **`qcrypto-vcrypto.so`**, a plugin for QNX's own crypto library, qcrypto. Unchanged
   applications get AES from the device; one line in `qcrypto.conf` decides which programs use
-  it.
+  it (an application that asks for no tag is matched by its program name).
 - **Crash recovery.** The driver can be killed in the middle of a request. QNX SLM (or a small
   supervisor) restarts it, the new instance cleans up the device, and the plugin reconnects.
   In every crash scene of the demo the application saw no failed operation.
@@ -69,8 +69,9 @@ Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers re
 ## Why QNX makes this possible
 
 1. **A driver is an ordinary process.** When it crashes, QNX reclaims its memory, pci-server
-   releases its device, and SLM starts a fresh one. Applications see one reconnect, not a
-   system reset.
+   releases its device, and SLM starts a fresh one, which resets the device. Applications see one
+   reconnect, not a system reset. This is process-level isolation; confining a device DMA still
+   pending at a hard crash needs the SMMU (roadmap).
 2. **Message passing is the only link.** Applications and driver share no memory. The driver's
    thread runs at the priority of the client it serves (priority inheritance; measured in
    scene 5).
@@ -105,8 +106,8 @@ Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers re
 
 ## Why it matters
 
-- **Consolidated vehicle computers.** QNX guests need crypto for OTA updates (UN R156 asks for
-  a secure update process), for message authentication such as SecOC and for TLS. A standard
+- **Consolidated vehicle computers.** QNX guests need crypto for OTA updates (UN R156 asks that
+  the authenticity and integrity of updates be protected), for message authentication such as SecOC and for TLS. A standard
   virtio device lets them use the host's engine without hypervisor-specific code. Today the
   driver offers AES-CBC; SecOC and TLS need AES-GCM and MACs, which are next on the roadmap.
 - **Crash isolation.** A fault in the crypto driver costs one process restart, not an ECU
