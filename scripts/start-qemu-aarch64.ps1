@@ -7,13 +7,14 @@
 param([Parameter(Mandatory)] [string] $Image,
       [string] $Qemu = "C:\Program Files\qemu\qemu-system-aarch64.exe",
       [int] $SerialPort = 4555,
-      [string] $Cpu = "cortex-a57")
+      [string] $Cpu = "cortex-a57",
+      [string] $Memory = "1G")
 if (-not (Test-Path $Qemu)) { "QEMU not found: $Qemu (use -Qemu <path>)"; exit 1 }
 if (-not (Test-Path "$Image\output\ifs.bin")) { "No mkqnximage output in $Image\output"; exit 1 }
 if (Get-NetTCPConnection -LocalPort $SerialPort -State Listen -ErrorAction SilentlyContinue) {
   "Port $SerialPort is already in use (QEMU already running?)"; exit 0 }
 Remove-Item "$Image\output\qemu.out" -ErrorAction SilentlyContinue
-$a = @('-machine','virt','-cpu',$Cpu,'-smp','2','-m','1G','-kernel','output/ifs.bin',
+$a = @('-machine','virt','-cpu',$Cpu,'-smp','2','-m',$Memory,'-kernel','output/ifs.bin',
   # modern (virtio 1.x) register layout on every virtio-mmio transport
   '-global','virtio-mmio.force-legacy=false',
   '-object','cryptodev-backend-builtin,id=cryp0','-device','virtio-crypto-device,cryptodev=cryp0',

@@ -1,18 +1,18 @@
 >>> without containment (report only)
-vcabuse forkchurn: 29 processes
+vcabuse forkchurn: 30 processes
 vcabuse forkchurn: done, 0 request(s) refused by a quota or rate limit
 >>> with vcguard
-vcabuse forkchurn: 27 processes
-vcabuse forkchurn: done, 5353 request(s) refused by a quota or rate limit
-clients        : 32 tracked, 0 limited by a monitor, 0 untracked opens
+vcabuse forkchurn: 28 processes
+vcabuse forkchurn: done, 5673 request(s) refused by a quota or rate limit
+clients        : 32 tracked, 0 limited by a monitor, 0 under a learned quota, 0 untracked opens
 --- vcguard (first lines)
-vcguard: pid 76218394 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
-vcguard: new pid 76226586 of ab-forkchurn, a suspect program (evidence 4.0 over its processes)
-vcguard: pid 76226586 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
-vcguard: pid 76222490 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
-vcguard: new pid 76230682 of ab-forkchurn, a suspect program (evidence 6.0 over its processes)
-vcguard: pid 76230682 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: pid 133644314 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: new pid 133652506 of ab-forkchurn, a suspect program (evidence 4.0 over its processes)
+vcguard: pid 133652506 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: pid 133648410 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: new pid 133656602 of ab-forkchurn, a suspect program (evidence 6.0 over its processes)
+vcguard: pid 133656602 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
 --- ab-forkchurn processes contained:
-26
+27
 --- ab-idle (legitimate) contained?
 0

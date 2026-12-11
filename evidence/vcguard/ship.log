@@ -1,14 +1,15 @@
-sealed vcguard.model -> guard.sealed: 2544 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
-authenticated: HMAC-SHA256 ok (tag sw), 2544-byte image
+sealed vcguard.model -> guard.sealed: 3880 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
+authenticated: HMAC-SHA256 ok (tag sw), 3880-byte image
 decrypting on vcrypto (tag hw)
-installed guard.model: 2544 bytes
-[PASS] canaries: 64 sessions held 11.1x, rejected burst 4.6x, churn without cipher work 2.1x the threshold
-[PASS] selftest: non-finite and out-of-range inputs score finite (autoencoder <= bound 198.3) and are
-       flagged by the ensemble (fail towards anomalous, autoencoder threshold 1.057);
-       100000 random inputs finite and bounded; scoring deterministic. Per window and client: 560 multiply-adds,
+installed guard.model: 3880 bytes
+[PASS] canaries: 64 sessions held 30.3x, rejected burst 164.9x, churn without cipher work 9.9x the threshold
+[PASS] selftest: non-finite and out-of-range inputs score finite (autoencoder <= bound 167.6) and are
+       flagged by the ensemble (fail towards anomalous, autoencoder threshold 0.893);
+       100000 random inputs finite and bounded; scoring deterministic. Per window and client: 768 multiply-adds,
        19 activations, no allocation, no data-dependent branches.
-model version 1, window 500 ms, 16-8-3-8-16 autoencoder, 339 parameters, threshold 1.057
-features: messages ciphers creates destroys opens abandoned rejected quota-hits failed error-ratio churn request-size sessions-held priority high-priority-share threads
+model version 1, window 500 ms, 20-8-3-8-20 autoencoder, 407 parameters, threshold 0.893
+features: messages ciphers creates destroys opens abandoned rejected quota-hits failed error-ratio churn request-size sessions-held priority high-priority-share threads recent-creates recent-rejected recent-error-ratio recent-churn
+vcguard: learned session quotas: vcdemo 5, vctest 6, vcota 5, any other program 16 (driver default 64)
 >>> flip one byte of the sealed model
 REJECTED: authentication failed, the image was modified. Nothing was written.
 ls: bad.model*: No such file or directory

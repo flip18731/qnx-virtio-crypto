@@ -385,6 +385,44 @@ static int t_conc(int nproc, int iters)
 }
 
 /* ------------------------------------------------------------------ */
+/* Priority inheritance through message passing: a client thread at priority P
+   sends a request; the driver records the priority its own dispatch thread ran
+   at while serving it (served_prio_max). Needs root or the monitor uid. */
+static int t_prio(void)
+{
+    static const int prios[] = { 30, 7 };
+    for (unsigned k = 0; k < sizeof(prios) / sizeof(prios[0]); k++) {
+        int p = prios[k], pfd[2];
+        if (pipe(pfd)) return 1;
+        pid_t kid = fork();
+        if (kid == 0) {
+            struct sched_param sp = { .sched_priority = p };
+            pthread_setschedparam(pthread_self(), SCHED_RR, &sp);
+            int fd = vopen(); vcrypto_info_t inf; uint64_t sid;
+            uint8_t iv[16] = {0}, in[64] = {0}, out[64];
+            int ok = fd >= 0 && info(fd, &inf) == EOK && sess(fd, CBC, ENC, K16, 16, &sid) == EOK &&
+                     ciph(fd, sid, iv, 16, in, out, sizeof(in), NULL) == EOK;
+            char c = ok ? 'y' : 'n'; (void)!write(pfd[1], &c, 1);
+            pause();                                  /* stay alive until the parent has looked */
+            _exit(0);
+        }
+        char c = 0; (void)!read(pfd[0], &c, 1); close(pfd[0]); close(pfd[1]);
+        static vcrypto_clients_t cl;
+        int mfd = open(VCRYPTO_PATH, O_RDONLY), rc = devctl(mfd, DCMD_VCRYPTO_CLIENTS, &cl, sizeof(cl), NULL);
+        close(mfd);
+        uint32_t sent = 0, served = 0;
+        for (unsigned i = 0; rc == EOK && i < cl.count; i++)
+            if (cl.c[i].pid == kid) { sent = cl.c[i].prio_max; served = cl.c[i].served_prio_max; }
+        kill(kid, SIGKILL); waitpid(kid, NULL, 0);
+        char name[96];
+        snprintf(name, sizeof(name), "P%u client at priority %d: measured driver thread priority %u", k + 1, p, served);
+        CHECK(name, c == 'y' && rc == EOK && sent == (uint32_t)p && served == (uint32_t)p,
+              "requests ok=%c, sent at %u, driver thread ran at %u", c, sent, served);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 static int t_kill(int rounds)
 {
     unsigned s0 = nsess_dev();
@@ -473,7 +511,7 @@ static int t_io(void)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: adv malformed|session|conc N ITERS|kill N|storm N|io\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: adv malformed|session|conc N ITERS|kill N|storm N|io|prio\n"); return 2; }
     srand(time(NULL) ^ getpid());
     if (!strcmp(argv[1], "malformed")) t_malformed();
     else if (!strcmp(argv[1], "session")) t_session();
@@ -481,6 +519,7 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "kill")) t_kill(argc > 2 ? atoi(argv[2]) : 20);
     else if (!strcmp(argv[1], "storm")) t_storm(argc > 2 ? atoi(argv[2]) : 1000);
     else if (!strcmp(argv[1], "io")) t_io();
+    else if (!strcmp(argv[1], "prio")) t_prio();
     printf("summary: %d pass, %d fail\n", npass, nfail);
     return nfail ? 1 : 0;
 }

@@ -125,7 +125,7 @@ static int retryable(int rc, int vstatus)
 
 /*
  * One device request of <= VCRYPTO_MAX_DATA bytes, CBC/ECB, with IV chaining.
- * Zero-copy on the client side: devctlv() gathers [header][iv][in] straight
+ * No marshalling copy in the plugin: devctlv() gathers [header][iv][in] straight
  * from the caller's buffers and scatters the reply into [header][out].
  * in and out may be the same buffer.
  */

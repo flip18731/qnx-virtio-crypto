@@ -1,23 +1,35 @@
-1796935095.456062	
-1796935095.456968	[1;36m=== 7. Use case: OTA update - authenticate, decrypt on the device, survive two driver crashes, reject tampering ===[0m
-1796935201.117992	sealed update.img -> update.sealed: 12582912 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
-1796935201.118421	authenticated: HMAC-SHA256 ok (tag sw), 12582912-byte image
-1796935201.118748	decrypting on vcrypto (tag hw)
-1796935201.118930	2 MiB decrypted
-1796935201.119031	4 MiB decrypted
-1796935201.119189	>>> slay -s SEGV devc-vcrypto
-1796935201.119329	6 MiB decrypted
-1796935201.119459	8 MiB decrypted
-1796935201.119614	>>> slay -s KILL devc-vcrypto
-1796935201.119713	10 MiB decrypted
-1796935201.119850	12 MiB decrypted
-1796935201.120149	installed installed.img: 12582912 bytes
-1796935201.120588	vcrypto-supervise: devc-vcrypto exited (status 139), restart #1
-1796935201.120951	devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
-1796935201.121256	vcrypto-supervise: devc-vcrypto exited (status 137), restart #2
-1796935201.121606	devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
-1796935201.121980	a64800f91f1e801a5b499b38a2c3eb83706a4e749f88cf18e48b1f2b88962c31  update.img
-1796935201.122350	a64800f91f1e801a5b499b38a2c3eb83706a4e749f88cf18e48b1f2b88962c31  installed.img
-1796935201.122537	>>> flip one byte of the sealed image
-1796935201.122935	REJECTED: authentication failed, the image was modified. Nothing was written.
-1796935201.123264	ls: tampered.img*: No such file or directory
+1797007000.195548	
+1797007000.196170	[1;36m=== 7. Use case: OTA update - authenticate, decrypt on the device, survive two driver crashes, reject tampering ===[0m
+1797007109.168926	sealed update.img -> update.sealed: 12582912 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
+1797007109.169306	authenticated: HMAC-SHA256 ok (tag sw), 12582912-byte image
+1797007109.169469	decrypting on vcrypto (tag hw)
+1797007109.169550	2 MiB decrypted
+1797007109.169631	4 MiB decrypted
+1797007109.169751	>>> slay -s SEGV devc-vcrypto
+1797007109.169825	6 MiB decrypted
+1797007109.169900	8 MiB decrypted
+1797007109.170019	>>> slay -s KILL devc-vcrypto
+1797007109.170098	10 MiB decrypted
+1797007109.170176	12 MiB decrypted
+1797007109.170326	installed installed.img: 12582912 bytes
+1797007109.171165	vcrypto-supervise: devc-vcrypto exited (status 139), restart #3
+1797007109.171443	devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
+1797007109.171734	vcrypto-supervise: devc-vcrypto exited (status 137), restart #4
+1797007109.171990	devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
+1797007109.172279	409243e02dc625fa9f540c45902ec8b585df47b52a5c7956a1b441cf81aeb3f8  update.img
+1797007109.172550	409243e02dc625fa9f540c45902ec8b585df47b52a5c7956a1b441cf81aeb3f8  installed.img
+1797007109.172691	>>> flip one byte of the sealed image
+1797007109.173005	REJECTED: authentication failed, the image was modified. Nothing was written.
+1797007109.173193	ls: tampered.img*: No such file or directory
+1797007109.173532	>>> valid image, but one byte is changed after the HMAC check, while it is being decrypted
+1797007109.173767	authenticated: HMAC-SHA256 ok (tag sw), 12582912-byte image
+1797007109.173937	decrypting on vcrypto (tag hw)
+1797007109.174127	2 MiB decrypted
+1797007109.174321	4 MiB decrypted
+1797007109.174489	>>> byte at 10 MB changed
+1797007109.174559	6 MiB decrypted
+1797007109.174626	8 MiB decrypted
+1797007109.174695	10 MiB decrypted
+1797007109.174861	12 MiB decrypted
+1797007109.175760	REJECTED: the file changed after it was authenticated. swapped.img.part removed, nothing installed.
+1797007109.176187	ls: swapped.img*: No such file or directory

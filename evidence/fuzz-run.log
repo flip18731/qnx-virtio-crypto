@@ -1,12 +1,12 @@
-# ./vcfuzz 250000 20261210 4   (QNX OS 8.0 x86_64 in QEMU, 10 Dec 2026)
-fuzzing pid 3006487: 4 processes x 250000 messages, seed 20261210
-  proc 3: 250000 messages (26913 accepted, the rest refused), 3907 oracle checks, 0 wrong
-  proc 1: 250000 messages (27022 accepted, the rest refused), 3907 oracle checks, 0 wrong
-  proc 2: 250000 messages (26912 accepted, the rest refused), 3907 oracle checks, 0 wrong
-  proc 0: 250000 messages (26630 accepted, the rest refused), 3907 oracle checks, 0 wrong
+# ./vcfuzz 250000 20261210 4   (QNX OS 8.0 x86_64 in QEMU, 11 Dec 2026)
+fuzzing pid 6909975: 4 processes x 250000 messages, seed 20261210
+  proc 1: 250000 messages (27016 accepted, the rest refused), 3907 oracle checks, 0 wrong
+  proc 3: 250000 messages (26910 accepted, the rest refused), 3907 oracle checks, 0 wrong
+  proc 2: 250000 messages (26903 accepted, the rest refused), 3907 oracle checks, 0 wrong
+  proc 0: 250000 messages (26633 accepted, the rest refused), 3907 oracle checks, 0 wrong
 [PASS] F1 no fuzzer process hung or crashed: 0 of 4
 [PASS] F2 every oracle request during fuzzing == OpenSSL: 0 processes saw a wrong result
-[PASS] F3 driver never restarted: pid before 3006487, after 3006487
+[PASS] F3 driver never restarted: pid before 6909975, after 6909975
 [PASS] F4 device sessions back to baseline: before 0, after 0
 [PASS] F5 driver still correct after fuzzing: 0 of 20 requests wrong
-summary: 5 pass, 0 fail (1000000 messages in total)
+summary: 5 pass, 0 fail (1000000 messages in total, seed 20261210)

@@ -1,24 +1,23 @@
-1796935201.412739	
-1796935201.413249	[1;36m=== 8. Production start-up: QNX SLM launches, monitors and restarts the driver ===[0m
-1796935219.216271	rm: supervise.pid: No such file or directory
-1796935219.216752	  <SLM:component name="devc-vcrypto">
-1796935219.217206	    <SLM:command>/tmp/vc/devc-vcrypto</SLM:command>
-1796935219.217567	    <SLM:args>-d -U 100:100</SLM:args>
-1796935219.217915	    <SLM:depend>pci-ready</SLM:depend>
-1796935219.218556	    <SLM:waitfor wait="pathname" polltime="50:5000">/dev/vcrypto</SLM:waitfor>
-1796935219.218980	    <SLM:repair backoff="1">restart</SLM:repair>
-1796935219.219512	    <SLM:stop stop="signal" timeout="3000">SIGTERM</SLM:stop>
-1796935219.219706	  </SLM:component>
-1796935219.220192	crw-rw----  1 100 100 0,   1 2026-12-10 20:40 /dev/vcrypto
-1796935219.221203	     pid name                                                                                    uid 
-1796935219.222081	21495831 tmp/vc/devc-vcrypto                                                                     100 
-1796935219.222478	round trip   50: ok (0 failed so far)
-1796935219.222814	round trip  100: ok (0 failed so far)
-1796935219.223096	>>> slay -s SEGV devc-vcrypto
-1796935219.223364	>>> slay -s KILL devc-vcrypto
-1796935219.223693	round trip  150: ok (0 failed so far)
-1796935219.223946	150 round trips, 0 failed
-1796935219.224576	slm: Component 'devc-vcrypto' (pid 21495831) terminated by uncaught signal 11
-1796935219.225389	slm: Component 'devc-vcrypto' (pid 21544983) terminated by uncaught signal 9
-1796935219.226052	>>> slmctl stop devc-vcrypto  (orderly: sessions destroyed, device reset)
-1796935219.226371	ls: /dev/vcrypto: No such file or directory
+1797007109.412577	
+1797007109.413110	[1;36m=== 8. Production start-up: QNX SLM launches, monitors and restarts the driver ===[0m
+1797007129.099597	  <SLM:component name="devc-vcrypto">
+1797007129.099878	    <SLM:command>/tmp/vc/devc-vcrypto</SLM:command>
+1797007129.100059	    <SLM:args>-d -U 100:100 -G 101</SLM:args>
+1797007129.101115	    <SLM:depend>pci-ready</SLM:depend>
+1797007129.101795	    <SLM:waitfor wait="pathname" polltime="50:5000">/dev/vcrypto</SLM:waitfor>
+1797007129.102223	    <SLM:repair backoff="1">restart</SLM:repair>
+1797007129.102535	    <SLM:stop stop="signal" timeout="3000">SIGTERM</SLM:stop>
+1797007129.102644	  </SLM:component>
+1797007129.103590	crw-rw----  1 100 100 0,   1 2026-12-11 16:38 /dev/vcrypto
+1797007129.105489	     pid name                                                                                    uid 
+1797007129.105916	 6328343 tmp/vc/devc-vcrypto                                                                     100 
+1797007129.106121	round trip   50: ok (0 failed so far)
+1797007129.106503	>>> slay -s SEGV devc-vcrypto
+1797007129.106863	>>> slay -s KILL devc-vcrypto
+1797007129.107269	round trip  100: ok (0 failed so far)
+1797007129.107605	round trip  150: ok (0 failed so far)
+1797007129.107711	150 round trips, 0 failed
+1797007129.107962	slm: Component 'devc-vcrypto' (pid 6328343) terminated by uncaught signal 11
+1797007129.108252	slm: Component 'devc-vcrypto' (pid 6377495) terminated by uncaught signal 9
+1797007129.108886	>>> slmctl stop devc-vcrypto  (orderly: sessions destroyed, device reset)
+1797007129.109063	ls: /dev/vcrypto: No such file or directory

@@ -222,6 +222,11 @@ static void note_msg(client_t *c, const resmgr_context_t *ctp)
     c->s.msgs++;
     c->s.prio_sum += (uint64_t)(prio > 0 ? prio : 0);
     if ((uint32_t)prio > c->s.prio_max) c->s.prio_max = (uint32_t)prio;
+    /* the priority this dispatch thread runs at right now: QNX message passing
+       has lent it the sender's priority (priority inheritance) */
+    struct sched_param sp; int pol;
+    if (pthread_getschedparam(pthread_self(), &pol, &sp) == EOK && (uint32_t)sp.sched_priority > c->s.served_prio_max)
+        c->s.served_prio_max = (uint32_t)sp.sched_priority;
     if (prio > VCRYPTO_HI_PRIO) c->s.hi_msgs++;
     c->s.tidmask |= 1ull << ((unsigned)tid & 63u);
     if (c->s.tids[0] != tid && c->s.tids[1] != tid && c->s.tids[2] != tid && c->s.tids[3] != tid) {
@@ -345,7 +350,7 @@ static int status_text(char *buf, size_t n)
     algo_names(g_dev.cfg.cipher_algo_l, algos, sizeof(algos));
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    unsigned ntracked = 0, nlimited = 0;
+    unsigned ntracked = 0, nlimited = 0, nprofiled = 0;
     int lost = monitor_lost();
     for (unsigned i = 0; i < VCRYPTO_MAX_CLIENTS; i++) {
         if (g_cli[i].s.pid == 0) continue;
@@ -353,6 +358,7 @@ static int status_text(char *buf, size_t n)
         /* a limit counts while its process lives (its slot is kept until then) */
         if ((g_cli[i].s.flags & VCRYPTO_CLIENT_LIMITED) &&
             (g_cli[i].s.open_fds || kill(g_cli[i].s.pid, 0) == 0 || errno != ESRCH)) nlimited++;
+        else if ((g_cli[i].s.flags & VCRYPTO_CLIENT_PROFILED) && g_cli[i].s.open_fds) nprofiled++;
     }
     pthread_mutex_lock(&g_dev.lock);
     int len = snprintf(buf, n,
@@ -367,8 +373,8 @@ static int status_text(char *buf, size_t n)
         "bytes          : %llu\n"
         "errors         : %llu\n"
         "interrupts     : %llu\n"
-        "completions    : %llu by spin-poll, %llu after sleep\n"
-        "clients        : %u tracked, %u limited by a monitor, %u untracked opens\n"
+        "completions    : %llu at once, %llu woken by interrupt, %llu by the lost-interrupt watchdog, %llu by spin (-s)\n"
+        "clients        : %u tracked, %u limited by a monitor, %u under a learned quota, %u untracked opens\n"
         "monitor        : %s, model version >= %u\n"
         "uptime         : %ld s\n",
         where, g_dev.vp.irq,
@@ -380,7 +386,8 @@ static int status_text(char *buf, size_t n)
         g_dev.sessions_open, (unsigned long long)g_dev.requests,
         (unsigned long long)g_dev.bytes, (unsigned long long)g_dev.errors,
         (unsigned long long)g_dev.irq_count,
-        (unsigned long long)g_dev.polled, (unsigned long long)g_dev.waited, ntracked, nlimited, g_untracked,
+        (unsigned long long)g_dev.at_once, (unsigned long long)g_dev.by_irq,
+        (unsigned long long)g_dev.by_watchdog, (unsigned long long)g_dev.polled, ntracked, nlimited, nprofiled, g_untracked,
         !g_monitor_seen ? "none" : (!lost ? "polling" : g_failsafe ? "LOST (fail-safe quota in force)" : "LOST"),
         (unsigned)g_model_min,
         (long)(now.tv_sec - g_start.tv_sec));
@@ -574,11 +581,13 @@ static int devctl_handler(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
         if (l.max_sessions) {
             uint32_t m = l.max_sessions < VCRYPTO_LIMIT_FLOOR ? VCRYPTO_LIMIT_FLOOR : l.max_sessions;
             if (m < c->s.session_limit) {
+                int prof = (l.flags & VCRYPTO_LIMIT_PROFILE) != 0;
                 c->s.session_limit = m;
-                c->s.flags |= VCRYPTO_CLIENT_LIMITED;
+                c->s.flags |= prof ? VCRYPTO_CLIENT_PROFILED : VCRYPTO_CLIENT_LIMITED;
                 unsigned n = (c == &g_over) ? 0 : revoke(l.pid, m);
                 c->s.revoked += n;
-                log_info("monitor limited pid %d to %u session(s), revoked %u", (int)l.pid, (unsigned)m, n);
+                log_info("monitor %s pid %d to %u session(s), revoked %u", prof ? "applied the learned quota of" : "limited",
+                         (int)l.pid, (unsigned)m, n);
             }
         }
         if (l.max_rate) {
@@ -665,6 +674,11 @@ static int io_devctl(resmgr_context_t *ctp, io_devctl_t *msg, RESMGR_OCB_T *o)
     if (!rate_ok(ocb->cli)) return EAGAIN;
     int rc = iofunc_devctl_default(ctp, msg, &ocb->hdr);
     if (rc != _RESMGR_DEFAULT) return rc;
+    /* Generic devctls of other classes (e.g. DCMD_CHR_ISATTY, which the C library
+       sends for isatty()) come from ordinary tools such as grep reading the status
+       page. They are answered "not a terminal" and are not counted as client
+       errors: an error count there made the guard contain grep in guard.sh soak. */
+    if (((unsigned)msg->i.dcmd >> 8 & 0xffu) != _DCMD_MISC) return ENOTTY;
     rc = devctl_checked(ctp, msg, ocb);
     if (rc > 0) client_error(ocb->cli, rc);
     return rc;
@@ -677,24 +691,26 @@ static void *signal_thread(void *arg)
     sigset_t *set = arg;
     int sig = 0;
     while (sigwait(set, &sig) != 0) {}
+    int failed = g_dev.broken;
     log_info("signal %d: shutting down", sig);
     vcrypto_hw_close(&g_dev);
-    _exit(EXIT_SUCCESS);
+    _exit(failed ? EXIT_FAILURE : EXIT_SUCCESS);
     return NULL;
 }
 
 /*
- * Least privilege: after initialisation the driver needs only port I/O
- * (x86 PCI config / IO privilege) and interrupt handling. Everything else -
- * spawning, mapping physical memory, changing ids, ... - is denied and
- * locked, and with -U the process also stops running as root.
+ * Least privilege: after initialisation the driver needs only interrupt
+ * handling. Everything else - port I/O, spawning, mapping physical memory,
+ * changing ids, ... - is denied and locked, and with -U the process also
+ * stops running as root. On x86 only the signal thread keeps the I/O
+ * privilege level it got before this call: it needs PCI config space for the
+ * orderly shutdown and never handles a client message.
  */
 static int drop_privileges(int set_ids, uid_t uid, gid_t gid)
 {
     const unsigned keep = PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK;
     const unsigned deny = PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK;
     int rc = procmgr_ability(0,
-                             keep | PROCMGR_AID_IO,
                              keep | PROCMGR_AID_INTERRUPT,
                              PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_SETUID,
                              PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_SETGID,
@@ -744,7 +760,7 @@ static void usage(const char *p)
                     "  -m  permissions of the node (octal, default 0660)\n"
                     "  -s  completion spin budget after a kick (default 0 = interrupt only)\n"
                     "  -t  device timeout in ms; the driver exits after one (default 5000)\n"
-                    "  -P  priority of the interrupt thread (default 21)\n", p);
+                    "  -P  priority of the interrupt thread (default 63)\n", p);
 }
 
 int main(int argc, char *argv[])
@@ -863,8 +879,19 @@ int main(int argc, char *argv[])
         return EXIT_FAILURE;
     }
     if (!foreground) {
-        procmgr_daemon(EXIT_SUCCESS, 0);   /* stdio -> /dev/null; logs go to slog2 */
+        /* stdio -> /dev/null; logs go to slog2. NOCLOSE keeps libpci's connection to
+           pci-server open: without it the orderly shutdown could not turn off bus
+           mastering (PCI_ERR_SERVER_NOT_AVAILABLE). */
+        procmgr_daemon(EXIT_SUCCESS, PROCMGR_DAEMON_NOCLOSE);
     }
+#if defined(__x86_64__)
+    /* this thread parses untrusted client messages from now on: no port I/O */
+    if (ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)_NTO_IO_LEVEL_NONE) == -1) {
+        log_err("cannot drop the I/O privilege level: %s", strerror(errno));
+        vcrypto_hw_close(&g_dev);
+        return EXIT_FAILURE;
+    }
+#endif
     if ((rc = drop_privileges(set_ids, uid, gid)) != EOK) {
         log_err("cannot drop privileges: %s", strerror(rc));
         vcrypto_hw_close(&g_dev);
@@ -876,8 +903,10 @@ int main(int argc, char *argv[])
         if (dispatch_block(ctp) == NULL) continue;
         dispatch_handler(ctp);
     }
-    /* fail fast: a fresh instance (started by the supervisor) resets the device */
+    /* fail fast: a fresh instance (started by the supervisor) resets the device.
+       The signal thread does the shutdown: it alone may still touch PCI config. */
     log_err("exiting after device failure");
-    vcrypto_hw_close(&g_dev);
+    kill(getpid(), SIGTERM);
+    pthread_join(st, NULL);             /* the signal thread calls _exit() */
     return EXIT_FAILURE;
 }

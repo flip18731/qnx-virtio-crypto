@@ -22,7 +22,7 @@
  *   leak     opens a descriptor, creates 2 sessions, does a little work and
  *            closes it without destroying them, again and again
  *
- * Written after the fourth jury review, against the guard as built:
+ * Written later, against the guard as built:
  *   forkchurn  a new process for every burst of churn (0.3 s each), so that no
  *              process lives long enough to collect evidence of its own
  *   mimic      every single volume within normal use: a session, 4 ordinary

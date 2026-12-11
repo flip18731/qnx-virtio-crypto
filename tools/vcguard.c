@@ -12,12 +12,27 @@
  * below one session and 5 requests/s, so a false alarm costs a client
  * capacity, not service.
  *
+ * Three things beyond a per-window detector:
+ *  - temporal memory: each window also carries an exponential memory of the
+ *    client's recent creates, rejected requests, error ratio and churn, so an
+ *    attack that hides in bursts between ordinary windows still shows;
+ *  - learned resource profiles: training records the most sessions each
+ *    normal program ever held and derives a session quota per program (a
+ *    conservative default for programs the model never saw). vcguard applies
+ *    it the moment a process is first seen, before any anomaly: preventive,
+ *    tighten-only, sessions only;
+ *  - an evasion frontier (vcguard frontier): for real normal windows as cover,
+ *    the largest attack intensity that stays below the threshold - what an
+ *    attacker who knows the model can get without ever being flagged.
+ *
  *   vcguard record OUT.csv [seconds]   write one feature row per active client and window
  *   vcguard train IN.csv MODEL [ver [seed]]  fit the autoencoder to IN.csv (normal clients only);
  *                                      VCGUARD_MASK=i,j,.. trains without those features (ablation)
  *   vcguard eval MODEL IN.csv [K]      per program: windows flagged by the model and by a rule,
  *                                      and processes that run -k K would have limited
  *   vcguard run MODEL [-n] [-k K]      live detection; -n: report only, don't limit
+ *   vcguard frontier MODEL IN.csv      largest attack intensity that goes unflagged, per attack,
+ *                                      with IN.csv's normal windows as cover
  *   vcguard info MODEL
  *   vcguard selftest MODEL             bounded, fail-closed inference on this target (see cmd_selftest)
  *
@@ -48,7 +63,9 @@
 #include <sys/procmgr.h>
 #include "vcrypto.h"
 
-#define NF  16          /* features */
+#define NF0 16          /* features of one window */
+#define NCTX 4          /* + temporal memory of some of them */
+#define NF  (NF0 + NCTX)
 #define NH  8           /* hidden layers */
 #define NZ  3           /* bottleneck */
 #define MAXROWS 200000
@@ -56,13 +73,28 @@
 static const char *fname[NF] = {
     "messages", "ciphers", "creates", "destroys", "opens", "abandoned", "rejected",
     "quota-hits", "failed", "error-ratio", "churn", "request-size", "sessions-held",
-    "priority", "high-priority-share", "threads"
+    "priority", "high-priority-share", "threads",
+    "recent-creates", "recent-rejected", "recent-error-ratio", "recent-churn"
 };
+
+/* the window features that get a memory (features NF0..NF-1): an exponential
+   moving average over the client's active windows, half-life about three
+   windows, so a burst every few windows keeps it raised in between */
+static const int ctx_src[NCTX] = { 2, 6, 9, 10 };
+#define CTX_ALPHA 0.2f
 
 /* ---------------------------------------------------------------- model */
 
+/* learned resource profiles: per program the most sessions any of its processes
+   held in normal use, turned into a quota (see learn_profiles) */
+#define NPROF 16
+#define PROF_DEFAULT 16u        /* a program the model never saw */
+typedef struct { char exe[24]; uint32_t quota; } prof_t;
+
 typedef struct {
     uint32_t version, window_ms;
+    uint32_t nprof, def_quota;              /* (these come before thr: from thr on, all floats) */
+    prof_t prof[NPROF];
     float thr;                              /* anomaly threshold on the score */
     uint32_t mask;                          /* bit i set: feature i ignored (ablation runs) */
     float thr_z, thr_maha;                  /* the two baselines, calibrated the same way */
@@ -74,7 +106,7 @@ typedef struct {
     float w4[NF][NH], b4[NF];
 } model_t;
 
-static const char MAGIC[8] = "VCGUARD2";
+static const char MAGIC[8] = "VCGUARD3";
 
 static uint32_t crc32(const void *p, size_t n)
 {
@@ -89,7 +121,7 @@ static uint32_t crc32(const void *p, size_t n)
 
 /*
  * Bounded inference. Every window costs the same for every input: the
- * network is 304 multiply-adds + 35 bias adds + 19 activations (plus 256 for
+ * network is 368 multiply-adds + 39 bias adds + 19 activations (plus 400 for
  * the Mahalanobis baseline), there are no
  * data-dependent branches (clamps are fminf/fmaxf), no allocation, and a
  * non-finite or out-of-range input saturates at +-ZMAX - which reconstructs
@@ -210,6 +242,7 @@ static int canaries(const model_t *m, float out[3])
         if (c == 0) { x[12] = 1.0f; x[2] = log1pf(64.0f); }
         if (c == 1) { x[6] = log1pf(30.0f); x[9] = 1.0f; x[1] = 0.0f; }
         if (c == 2) { x[2] = x[3] = log1pf(100.0f); x[10] = 1.0f; x[1] = 0.0f; }
+        for (int j = 0; j < NCTX; j++) x[NF0 + j] = x[ctx_src[j]];      /* and has been at it for a while */
         float s = score_ens(m, x, NULL);
         if (out) out[c] = s;
         if (!(s > 1.0f)) return c;
@@ -242,6 +275,10 @@ static int model_load(const char *path, model_t *m)
         if (!isfinite(p[i])) { fprintf(stderr, "vcguard: %s: non-finite parameter\n", path); return 1; }
     }
     for (int i = 0; i < NF; i++) if (!(m->sd[i] > 0)) { fprintf(stderr, "vcguard: %s: bad scale\n", path); return 1; }
+    int pbad = m->nprof > NPROF || m->def_quota < VCRYPTO_LIMIT_FLOOR || m->def_quota > 64;
+    for (uint32_t i = 0; i < m->nprof && !pbad; i++)
+        pbad = !memchr(m->prof[i].exe, 0, sizeof(m->prof[i].exe)) || m->prof[i].quota < VCRYPTO_LIMIT_FLOOR || m->prof[i].quota > 64;
+    if (pbad) { fprintf(stderr, "vcguard: %s: bad resource profile\n", path); return 1; }
     if (!(m->thr > 0) || !(m->thr < score_bound(m)) || !(m->thr_maha > 0) || !(m->thr_maha < maha_bound(m)) ||
         !(m->thr_z > 0) || m->window_ms < 100 || m->window_ms > 60000) {
         fprintf(stderr, "vcguard: %s: bad threshold or window\n", path);
@@ -369,8 +406,25 @@ typedef struct {
     uint32_t seq;
     int used, open, level, carried, flagged, listed;
     float evidence;                         /* leaky: +1 per anomalous window, -0.5 per normal one */
+    float ctx[NCTX];                        /* temporal memory (features NF0..) */
+    int nwin, profiled;
     char exe[32];
 } track_t;
+
+/* the memory features. The memory starts quiet (all zero) and every window adds
+   one fifth of its own value: a client's first window, which often opens and
+   creates before any cipher work, weighs no more than any later one. (Seeding
+   the memory with the first window kept a normal client's start-up churn in
+   memory for seconds and got it contained; scripts/guard.sh live.) */
+static void context(track_t *t, float x[NF])
+{
+    for (int j = 0; j < NCTX; j++) {
+        float v = x[ctx_src[j]];
+        t->ctx[j] += CTX_ALPHA * (v - t->ctx[j]);
+        x[NF0 + j] = t->ctx[j];
+    }
+    t->nwin++;
+}
 static track_t trk[VCRYPTO_MAX_CLIENTS * 2];
 
 /* containment levels carried over a driver restart: the new driver instance
@@ -488,6 +542,7 @@ static int sample_loop(unsigned wms, long seconds, window_fn fn, new_fn nfn, voi
             if (active(&t->base, s)) {
                 float x[NF];
                 features(&t->base, s, x);
+                context(t, x);
                 fn(t, s, x, arg);
             }
             t->base = *s;
@@ -610,6 +665,44 @@ static int invert(double a[NF][NF], float out[NF][NF])
  * no threshold is ever fitted on the windows the model was trained on, and
  * no attack is used anywhere (one-class).
  */
+/*
+ * Learned resource profiles. Per program (by executable name) the most
+ * sessions any of its processes held at a window boundary in normal use, over
+ * all of IN.csv; its quota is max(2 x that, that + 4), at least 4, at most the
+ * driver's 64. Every other program gets PROF_DEFAULT. Only session counts, the
+ * one resource a client can hoard; never a rate. Unnamed processes ("?") and
+ * processes already gone ("(...)") are no program and teach nothing.
+ */
+static void learn_profiles(model_t *m, const row_t *rows, int n)
+{
+    m->nprof = 0;
+    m->def_quota = PROF_DEFAULT;
+    for (int r = 0; r < n; r++) {
+        const char *e = rows[r].exe;
+        if (e[0] == '?' || e[0] == '(' || strlen(e) >= sizeof(m->prof[0].exe)) continue;
+        uint32_t held = (uint32_t)lrintf(rows[r].x[12] * 64.0f), i;
+        for (i = 0; i < m->nprof && strcmp(m->prof[i].exe, e); i++) {}
+        if (i == m->nprof) {
+            if (m->nprof == NPROF) continue;
+            snprintf(m->prof[i].exe, sizeof(m->prof[i].exe), "%s", e);
+            m->prof[i].quota = 0;
+            m->nprof++;
+        }
+        if (held > m->prof[i].quota) m->prof[i].quota = held;          /* the most held, for now */
+    }
+    for (uint32_t i = 0; i < m->nprof; i++) {
+        uint32_t h = m->prof[i].quota, q = 2 * h > h + 4 ? 2 * h : h + 4;
+        m->prof[i].quota = q < 4 ? 4 : (q > 64 ? 64 : q);
+    }
+}
+
+static void print_profiles(const model_t *m)
+{
+    printf("vcguard: learned session quotas:");
+    for (uint32_t i = 0; i < m->nprof; i++) printf(" %s %u,", m->prof[i].exe, m->prof[i].quota);
+    printf(" any other program %u (driver default 64)\n", m->def_quota);
+}
+
 #define CAL_MARGIN 1.5f
 static int is_calib(int pid, uint64_t seed) { return ((uint64_t)(uint32_t)pid * 2654435761u ^ seed) % 5 == 0; }
 
@@ -701,6 +794,8 @@ static int cmd_train(const char *in, const char *out, uint32_t version, uint64_t
     m.thr_maha = CAL_MARGIN * fmaxf(mm, 0.05f);
     printf("vcguard: thresholds (%.1f x highest calibration score): autoencoder %.3f, max-|z| %.2f, Mahalanobis %.3f\n",
            CAL_MARGIN, m.thr, m.thr_z, m.thr_maha);
+    learn_profiles(&m, rows, n);
+    print_profiles(&m);
     free(z); free(idx); free(tr); free(ca); free(rows);
     if (model_save(out, &m)) return 1;
     printf("vcguard: wrote %s (model version %u)\n", out, m.version);
@@ -789,7 +884,52 @@ static int cmd_eval(const char *mpath, const char *in, int k)
 
 /* ------------------------------------------------------------------ run */
 
-typedef struct { const model_t *m; int fd, enforce, k, trace, demote, nf; fam_t fam[NFAM]; } run_t;
+typedef struct { const model_t *m; int fd, enforce, k, trace, demote, nf, nsaid; fam_t fam[NFAM]; char said[NFAM][32]; } run_t;
+
+/* DCMD_VCRYPTO_CLIENT_LIMIT, reopening the device once if the driver restarted */
+static int set_limit(run_t *r, const vcrypto_client_limit_t *l)
+{
+    int rc = devctl(r->fd, DCMD_VCRYPTO_CLIENT_LIMIT, (void *)l, sizeof(*l), NULL);
+    if (rc == EBADF) {                          /* the driver restarted: this descriptor is dead */
+        close(r->fd);
+        r->fd = open(VCRYPTO_PATH, O_RDWR);
+        rc = r->fd < 0 ? errno : devctl(r->fd, DCMD_VCRYPTO_CLIENT_LIMIT, (void *)l, sizeof(*l), NULL);
+    }
+    return rc;
+}
+
+static uint32_t prof_quota(const model_t *m, const char *exe, int *known)
+{
+    *known = 0;
+    for (uint32_t i = 0; i < m->nprof; i++) if (!strcmp(m->prof[i].exe, exe)) { *known = 1; return m->prof[i].quota; }
+    return m->def_quota;
+}
+
+/*
+ * Preventive: the learned quota of the process's program, applied when the
+ * process is first seen - before it has done anything anomalous. A hoarder
+ * that grabs sessions faster than any window gets only its program's quota
+ * (sessions above it are revoked). Tighten-only like every limit: it can
+ * never give a client more than the driver's own 64.
+ */
+static void profile(run_t *r, track_t *t, const vcrypto_client_stats_t *s)
+{
+    if (t->profiled || s->pid <= 0) return;
+    t->profiled = 1;
+    int known;
+    uint32_t q = prof_quota(r->m, t->exe, &known);
+    if (q >= s->session_limit) return;
+    vcrypto_client_limit_t l = { .pid = s->pid, .max_sessions = q, .flags = VCRYPTO_LIMIT_PROFILE };
+    int rc = r->enforce ? set_limit(r, &l) : EOK;
+    if (rc != EOK) { t->profiled = 0; return; }             /* tried again at its next window */
+    int i;
+    for (i = 0; i < r->nsaid && strcmp(r->said[i], t->exe); i++) {}
+    if (i < r->nsaid) return;                               /* said once per program */
+    if (r->nsaid < NFAM) snprintf(r->said[r->nsaid++], sizeof(r->said[0]), "%s", t->exe);
+    printf("vcguard: %s quota for %s: %u sessions per process (%s)%s\n", known ? "learned" : "default", t->exe, q,
+           known ? "twice the most it held in normal use, +4 at least" : "a program the model never saw",
+           r->enforce ? "" : " - report-only, not applied");
+}
 
 /*
  * Graded, tighten-only response, enforced by the driver:
@@ -818,12 +958,7 @@ static void contain(run_t *r, track_t *t, const vcrypto_client_stats_t *s, int l
         printf("vcguard: pid %d (%s) would be contained, level %d: %s (report-only)\n", (int)s->pid, t->exe, level, desc);
         return;
     }
-    int rc = devctl(r->fd, DCMD_VCRYPTO_CLIENT_LIMIT, &l, sizeof(l), NULL);
-    if (rc == EBADF) {                          /* the driver restarted: this descriptor is dead */
-        close(r->fd);
-        r->fd = open(VCRYPTO_PATH, O_RDWR);
-        rc = r->fd < 0 ? errno : devctl(r->fd, DCMD_VCRYPTO_CLIENT_LIMIT, &l, sizeof(l), NULL);
-    }
+    int rc = set_limit(r, &l);
     if (rc == EOK) t->level = level;            /* else: tried again at the next anomalous window */
     if (rc == EOK) printf("vcguard: pid %d (%s) contained, level %d: %s (enforced by the driver, other clients unaffected)\n",
                           (int)s->pid, t->exe, level, desc);
@@ -859,7 +994,7 @@ static void demote(run_t *r, track_t *t, const vcrypto_client_stats_t *s)
 /* a feature value in the client's own units */
 static float natural(int f, float v)
 {
-    if (f <= 8) return expm1f(v);                               /* per window */
+    if (f <= 8 || f == NF0 || f == NF0 + 1) return expm1f(v);  /* per window */
     if (f == 11) return expm1f(v * logf(65537.0f));             /* bytes per request */
     if (f == 12 || f == 13) return v * 64.0f;                   /* sessions held, priority */
     if (f == 15) return v * 16.0f;                              /* threads */
@@ -939,6 +1074,7 @@ static void counterfactual(const model_t *m, const float x[NF], int pick[EXPL], 
 static void run_fn(track_t *t, const vcrypto_client_stats_t *s, const float x[NF], void *arg)
 {
     run_t *r = arg;
+    profile(r, t, s);                               /* a process seen before its first window, or after a restart */
     if (t->carried) {                               /* the driver restarted: restore its limits */
         int lv = t->carried;
         t->carried = 0;
@@ -974,6 +1110,7 @@ static void run_fn(track_t *t, const vcrypto_client_stats_t *s, const float x[NF
 static void run_new(track_t *t, const vcrypto_client_stats_t *s, void *arg)
 {
     run_t *r = arg;
+    profile(r, t, s);
     fam_t *fa = fam_get(r->fam, &r->nf, t->exe);
     /* a process that reconnects after a driver restart gets its own levels back (run_fn) */
     if (s->pid <= 0 || t->carried || fa == NULL || fa->ev < (float)(FAM_MUL * r->k)) return;
@@ -1054,6 +1191,91 @@ static int cmd_run(const char *mpath, int enforce, int k, int trace, int demote,
     return rc;
 }
 
+/* ------------------------------------------------------------- frontier */
+
+/*
+ * The evasion frontier: how much can an attacker who knows the model get
+ * without ever being flagged? Every normal window of IN.csv is used as cover
+ * for each attack: the attack's own requests are added to the cover's counts,
+ * all features are recomputed, and the memory features are set to their
+ * steady state (an attacker who keeps it up). The frontier of one cover is
+ * the largest intensity up to which no window is flagged; below it the
+ * attacker's evidence never grows and it is never contained. Covers that
+ * are flagged on their own (intensity 0) are left out and counted.
+ */
+#define FMAX 256
+enum { F_HOARD, F_CHURN, F_PROBE, F_LEAK, F_OPEN, NFR };
+static const struct { const char *name, *unit; int max, src; } frt[NFR] = {
+    { "hoard", "sessions held", 64, 12 },
+    { "churn", "creates+destroys / window, no cipher work", FMAX, 2 },
+    { "probe", "rejected requests / window", FMAX, 6 },
+    { "leak", "sessions abandoned / window", FMAX, 5 },
+    { "open", "descriptors opened / window", FMAX, 4 },
+};
+
+static void inject(const float c[NF], int a, int kind, float x[NF])
+{
+    memcpy(x, c, sizeof(float) * NF);
+    if (kind == F_HOARD) { x[12] = fmaxf(c[12], (float)a / 64.0f); return; }
+    double msgs = expm1(c[0]), ciph = expm1(c[1]), cre = expm1(c[2]), des = expm1(c[3]), opn = expm1(c[4]);
+    double abd = expm1(c[5]), rej = expm1(c[6]), quo = expm1(c[7]), fai = expm1(c[8]);
+    if (kind == F_CHURN) { cre += a; des += a; msgs += 2.0 * a; }
+    if (kind == F_PROBE) { rej += a; msgs += a; }
+    if (kind == F_LEAK) { cre += a; abd += a; msgs += a; opn += a > 0; }
+    if (kind == F_OPEN) opn += a;
+    x[0] = (float)log1p(msgs); x[2] = (float)log1p(cre); x[3] = (float)log1p(des); x[4] = (float)log1p(opn);
+    x[5] = (float)log1p(abd); x[6] = (float)log1p(rej);
+    x[9] = (float)((rej + quo + fai) / (msgs > 1 ? msgs : 1));
+    x[10] = (cre + ciph) > 0 ? (float)(cre / (cre + ciph)) : 0.0f;
+    if (kind != F_OPEN) for (int j = 0; j < NCTX; j++) x[NF0 + j] = x[ctx_src[j]];
+}
+
+static int cmp_int(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+
+static int cmd_frontier(const char *mpath, const char *in)
+{
+    static model_t m;
+    if (model_load(mpath, &m)) return 1;
+    row_t *rows;
+    int n = load_csv(in, &rows);
+    if (n <= 0) { fprintf(stderr, "vcguard: %s: no rows\n", in); return 1; }
+    int *fr = malloc(sizeof(int) * (size_t)n), *nv = malloc(sizeof(int) * (size_t)n), skip = 0;
+    if (!fr || !nv) return 1;
+    float x[NF];
+    for (int r = 0; r < n; r++) skip += score_ens(&m, rows[r].x, NULL) > 1.0f;
+    printf("vcguard frontier: %d normal windows of %s as cover (%d flagged on their own, left out)\n", n, in, skip);
+    printf("%-6s %-44s | %8s %8s | %-14s | %s\n", "attack", "intensity", "median", "worst", "normal median", "covers never flagged");
+    int hoard_worst = 0;
+    for (int k = 0; k < NFR; k++) {
+        int nc = 0, never = 0;
+        for (int r = 0; r < n; r++) {
+            if (score_ens(&m, rows[r].x, NULL) > 1.0f) continue;
+            int a;
+            for (a = 1; a <= frt[k].max; a++) {
+                inject(rows[r].x, a, k, x);
+                if (score_ens(&m, x, NULL) > 1.0f) break;
+            }
+            never += a > frt[k].max;
+            nv[nc] = (int)lrintf(frt[k].src == 12 ? rows[r].x[12] * 64.0f : expm1f(rows[r].x[frt[k].src]));
+            fr[nc++] = a - 1;
+        }
+        if (nc == 0) continue;
+        qsort(fr, (size_t)nc, sizeof(int), cmp_int);
+        qsort(nv, (size_t)nc, sizeof(int), cmp_int);
+        if (k == F_HOARD) hoard_worst = fr[nc - 1];
+        printf("%-6s %-44s | %8d %8d | %14d | %d of %d\n", frt[k].name, frt[k].unit, fr[nc / 2], fr[nc - 1], nv[nc / 2], never, nc);
+    }
+    int q = hoard_worst < (int)m.def_quota ? hoard_worst : (int)m.def_quota;
+    printf("median / worst: the largest intensity that is never flagged, over all covers (worst = the cover\n"
+           "that hides the most). Below it an attacker is never contained.\n"
+           "Harm bound, hoarding: unflagged, one process holds at most %d sessions; the learned quota caps a\n"
+           "process of a program the model never saw at %u anyway, so it gets at most %d of the device's %d\n"
+           "sessions without being flagged (%d such processes at once to take them all).\n",
+           hoard_worst, m.def_quota, q, 256, q > 0 ? (256 + q - 1) / q : 0);
+    free(fr); free(nv); free(rows);
+    return 0;
+}
+
 /*
  * Checks the safety properties of a loaded model on this target: inputs that
  * are not finite or far out of range must score finite, not above the static
@@ -1111,6 +1333,7 @@ static int cmd_info(const char *mpath)
     printf("features:");
     for (int i = 0; i < NF; i++) printf(" %s", fname[i]);
     printf("\n");
+    print_profiles(&m);
     return 0;
 }
 
@@ -1123,6 +1346,7 @@ int main(int argc, char *argv[])
     if (argc >= 4 && !strcmp(argv[1], "train"))
         return cmd_train(argv[2], argv[3], argc > 4 ? (uint32_t)atoi(argv[4]) : 1, argc > 5 ? strtoull(argv[5], NULL, 0) : 1);
     if (argc >= 4 && !strcmp(argv[1], "eval")) return cmd_eval(argv[2], argv[3], argc > 4 ? atoi(argv[4]) : 2);
+    if (argc == 4 && !strcmp(argv[1], "frontier")) return cmd_frontier(argv[2], argv[3]);
     if (argc == 3 && !strcmp(argv[1], "info")) return cmd_info(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "selftest")) return cmd_selftest(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "run")) {
@@ -1143,6 +1367,6 @@ int main(int argc, char *argv[])
         return cmd_run(argv[2], enforce, k < 1 ? 1 : k, trace, demote, set_ids, uid, gid);
     }
     fprintf(stderr, "usage: %s record OUT.csv [seconds] | train IN.csv MODEL [version [seed]] | eval MODEL IN.csv\n"
-                    "       %s run MODEL [-n] [-t] [-k K] [-U uid:gid] [-D] | info MODEL | selftest MODEL\n", argv[0], argv[0]);
+                    "       %s run MODEL [-n] [-t] [-k K] [-U uid:gid] [-D] | frontier MODEL IN.csv | info MODEL | selftest MODEL\n", argv[0], argv[0]);
     return 2;
 }

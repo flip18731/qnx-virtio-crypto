@@ -93,9 +93,17 @@ _Static_assert(sizeof(struct session_input) == 16, "session_input layout");
 
 /* ---- interrupt thread -------------------------------------------------- */
 
+#define WATCHDOG_MS 100     /* re-check for a lost interrupt (never fires when interrupts work) */
+#define POLL_MS     1       /* polling interval when no interrupt thread is attached */
+
 static void *irq_thread(void *arg)
 {
     vcrypto_dev_t *dev = arg;
+#if defined(__x86_64__)
+    /* inherited from main() for libpci; waiting for and unmasking an interrupt
+       needs only the interrupt ability, not port I/O */
+    (void)ThreadCtl(_NTO_TCTL_IO_LEVEL, (void *)(uintptr_t)_NTO_IO_LEVEL_NONE);
+#endif
     struct sigevent ev;
     SIGEV_INTR_INIT(&ev);
     int id = InterruptAttachEvent(dev->vp.irq, &ev, _NTO_INTR_FLAGS_TRK_MSK);
@@ -113,9 +121,12 @@ static void *irq_thread(void *arg)
     for (;;) {
         if (InterruptWait(0, NULL) == -1) {
             if (errno == EINTR) continue;
-            /* never spin on a persistent error at FIFO priority: completions
-               are still found by the requester's 1 ms polling fallback */
+            /* never spin on a persistent error at FIFO priority: the thread
+               stops and requesters switch to polling every POLL_MS */
             log_err("InterruptWait failed: %s - interrupt thread stops, completions are polled", strerror(errno));
+            pthread_mutex_lock(&dev->lock);
+            dev->irq_state = -1;
+            pthread_mutex_unlock(&dev->lock);
             return NULL;
         }
         pthread_mutex_lock(&dev->lock);
@@ -123,9 +134,16 @@ static void *irq_thread(void *arg)
             pthread_mutex_unlock(&dev->lock);
             return NULL;
         }
-        /* Reading (PCI) or acking (mmio) the ISR status clears the level interrupt */
+        /* Reading (PCI) or acking (mmio) the ISR status clears the interrupt line.
+           A completion that lands between that read and the unmask raises the line
+           while it is masked; if the controller treats the line as edge-triggered,
+           that edge is lost and the line stays high, so no further interrupt would
+           ever arrive. Reading the ISR status once more after the unmask lowers the
+           line again. (Found by guard.sh data: after one lost edge every completion
+           went to the watchdog.) */
         uint32_t isr = virtio_isr_ack(&dev->vp);
         InterruptUnmask(dev->vp.irq, dev->irq_id);
+        isr |= virtio_isr_ack(&dev->vp);
         if (isr & 1u) {
             dev->irq_count++;
             pthread_cond_broadcast(&dev->cond);
@@ -133,6 +151,25 @@ static void *irq_thread(void *arg)
         pthread_mutex_unlock(&dev->lock);
     }
     return NULL;
+}
+
+/* The device is not trusted either: it must return the chain we submitted
+   (head descriptor 0, one request in flight) and may not claim to have
+   written more bytes than the chain's device-writable buffers hold. Anything
+   else is a device fault: stop using it, like a timeout. */
+static int used_ok(vcrypto_dev_t *dev, const virtqueue_t *vq, uint32_t id, uint32_t len,
+                   const vq_seg_t *segs, unsigned n)
+{
+    uint64_t writable = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (segs[i].device_writes) writable += segs[i].len;
+    }
+    if (id == 0 && len <= writable) return 1;
+    log_err("device returned descriptor %u with %u bytes on queue %u (expected 0, at most %llu)"
+            " - device marked broken", id, len, vq->index, (unsigned long long)writable);
+    dev->broken = 1;
+    dev->errors++;
+    return 0;
 }
 
 /* Kick the queue and wait (lock held) until the device returns the chain. */
@@ -145,12 +182,13 @@ static int submit_and_wait(vcrypto_dev_t *dev, virtqueue_t *vq, const vq_seg_t *
 
     /* Hybrid completion: most requests finish within microseconds of the
        kick, so spin briefly before paying for a sleep/wakeup round trip.
-       Longer requests fall through to the interrupt (or 1 ms poll) path.
+       Longer requests fall through to the interrupt path.
        The spin budget is a command-line option (-s, default 0 = interrupt only). */
+    uint32_t uid = 0, ulen = 0;
     for (unsigned spin = 0; spin < dev->spin; spin++) {
-        if (vq_poll_used(vq, NULL, NULL)) {
+        if (vq_poll_used(vq, &uid, &ulen)) {
             dev->polled++;
-            return EOK;
+            return used_ok(dev, vq, uid, ulen, segs, n) ? EOK : EIO;
         }
         cpu_relax();
     }
@@ -161,14 +199,19 @@ static int submit_and_wait(vcrypto_dev_t *dev, virtqueue_t *vq, const vq_seg_t *
     deadline.tv_nsec += (long)(dev->timeout_ms % 1000) * 1000000L;
     if (deadline.tv_nsec >= 1000000000L) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000L; }
     dev->inflight = 1;      /* the lock is dropped while we sleep: keep close() out */
+    int slept = 0, timed_out = 0;
     for (;;) {
-        if (vq_poll_used(vq, NULL, NULL)) {
-            dev->waited++;
+        if (vq_poll_used(vq, &uid, &ulen)) {
+            if (!slept) dev->at_once++;
+            else if (timed_out) dev->by_watchdog++;
+            else dev->by_irq++;
             dev->inflight = 0;
             pthread_cond_broadcast(&dev->cond);
-            return EOK;
+            return used_ok(dev, vq, uid, ulen, segs, n) ? EOK : EIO;
         }
-        /* Wait for the interrupt thread; short timeout doubles as a polling fallback */
+        /* Sleep until the interrupt thread signals. The timeout is only a watchdog
+           against a lost interrupt (WATCHDOG_MS, counted on the status page); without
+           an interrupt thread the driver polls every POLL_MS instead. */
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         if (ts.tv_sec > deadline.tv_sec ||
@@ -184,9 +227,15 @@ static int submit_and_wait(vcrypto_dev_t *dev, virtqueue_t *vq, const vq_seg_t *
             pthread_cond_broadcast(&dev->cond);
             return ETIMEDOUT;
         }
-        ts.tv_nsec += 1000 * 1000;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
-        pthread_cond_timedwait(&dev->cond, &dev->lock, &ts);
+        ts.tv_nsec += (dev->irq_state == 1 ? WATCHDOG_MS : POLL_MS) * 1000000L;
+        while (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        if (ts.tv_sec > deadline.tv_sec || (ts.tv_sec == deadline.tv_sec && ts.tv_nsec > deadline.tv_nsec))
+            ts = deadline;
+        slept = 1;
+        timed_out = pthread_cond_timedwait(&dev->cond, &dev->lock, &ts) == ETIMEDOUT;
+        /* The watchdog fired although interrupts are attached: clear the ISR status
+           so that a line stuck high cannot block every later interrupt. */
+        if (timed_out && dev->irq_state == 1 && !dev->closing) (void)virtio_isr_ack(&dev->vp);
     }
 }
 
@@ -237,7 +286,7 @@ int vcrypto_hw_open(vcrypto_dev_t *dev, unsigned pci_index)
     dev->mmio = mmio;
     dev->spin = spin;
     dev->timeout_ms = timeout_ms ? timeout_ms : 5000;
-    dev->irq_prio = irq_prio ? irq_prio : 21;
+    dev->irq_prio = irq_prio ? irq_prio : VCRYPTO_IRQ_PRIO;
     dev->irq_id = -1;
     pthread_condattr_t ca;
     pthread_condattr_init(&ca);
@@ -290,8 +339,10 @@ int vcrypto_hw_open(vcrypto_dev_t *dev, unsigned pci_index)
     virtio_pci_driver_ok(&dev->vp);
 
     if (dev->vp.irq >= 0) {
-        /* The interrupt thread runs above normal application priority so a
-           completion is never delayed behind a CPU-bound client. */
+        /* The interrupt thread runs at the top of the unprivileged priority range
+           (63), so no application thread can delay the wake-up of a completed
+           request, whatever priority the client runs at. It does very little:
+           read the ISR status, unmask, wake the requester. */
         pthread_attr_t a;
         struct sched_param sp = { .sched_priority = dev->irq_prio };
         pthread_attr_init(&a);

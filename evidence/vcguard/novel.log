@@ -1,12 +1,12 @@
-1844755025 2544 vcguard.model
+1444151728 3880 vcguard.model
                      | vcguard (ensemble) | its parts:  |                    | 3 hand-written     | baseline:          | baselines combined: | rule:
 program      windows |                    | autoencoder | Mahalanobis        | rules              | max-|z|            | rules OR max-|z|   | errors>50%
-vcdemo            47 |    0%     0 of 3    |          0% |    0%     0 of 3    |    0%     0 of 3    |    0%     0 of 3    |    0%     0 of 3    |         0%
-vctest             5 |    0%     0 of 1    |          0% |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |         0%
-ab-pulse          13 |   38%     0 of 1    |         38% |    7%     0 of 1    |   38%     1 of 1    |    0%     0 of 1    |   38%     1 of 1    |         0%
+vcdemo            19 |    0%     0 of 3    |          0% |    0%     0 of 3    |    0%     0 of 3    |    0%     0 of 3    |    0%     0 of 3    |         0%
+vctest             1 |    0%     0 of 1    |          0% |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |         0%
 ?                  1 |    0%     0 of 1    |          0% |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |         0%
-ab-slowscan       12 |  100%     1 of 1    |        100% |  100%     1 of 1    |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |         0%
-ab-leak           12 |  100%     1 of 1    |        100% |  100%     1 of 1    |    0%     0 of 1    |   91%     1 of 1    |   91%     1 of 1    |         0%
+ab-pulse          12 |   91%     1 of 1    |         91% |   83%     1 of 1    |   58%     1 of 1    |   41%     1 of 1    |   58%     1 of 1    |         0%
+ab-slowscan       13 |  100%     1 of 1    |        100% |  100%     1 of 1    |    0%     0 of 1    |   92%     1 of 1    |   92%     1 of 1    |         0%
+ab-leak           12 |  100%     1 of 1    |        100% |  100%     1 of 1    |    0%     0 of 1    |  100%     1 of 1    |  100%     1 of 1    |         0%
 x%: share of the program's windows flagged; a of b: processes contained under the evidence
 rule of vcguard run -k 2 (+1 per anomalous window, -0.5 per normal one, per process and per
 program; a program at 4 is a suspect, and its new processes are contained when they first

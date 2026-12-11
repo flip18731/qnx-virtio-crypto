@@ -2,3 +2,6 @@ build/
 *.o
 *.stackdump
 video/out/
+# recordings: per-window request volumes measured under QEMU (QNX licence s. 4.6(i))
+evidence/vcguard/*.csv
+*.csv

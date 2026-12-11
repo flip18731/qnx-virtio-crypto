@@ -1,25 +1,42 @@
-# Demo video script (< 3 min)
+# Demo video (< 3 min)
 
-Record a terminal running `scripts/demo.sh <scene>` with a large font, and cut the waiting
-time. Before recording, make sure nothing on screen shows a licence key, serial number,
-e-mail address or home path.
-Do not show or speak performance figures (throughput, latency, stall times): the QNX
-non-commercial licence, s. 4.6(i), forbids publishing performance evaluations without
-BlackBerry's written approval.
+The video is rendered, not screen-recorded: [`video/render.html`](../video/render.html) plays
+back terminal output that was recorded on the QNX target (`video/rec/*.tsv`, one line per
+output line with its timestamp) and `video/build.js` turns it into frames. Every terminal line
+in the video comes from such a recording; captions and callouts are added on top. The title card
+says so. All recordings were made on 11 Dec 2026 with the final driver; the video is 2:57 long. The code
+excerpts in "Under the hood" are cut from the sources at build time.
 
-Structure: hook first (the crash during an OTA install), then what it is, then proof.
-Scenes 4 and 5 are left out of the video; scenes 7 and 8 show the same things in a stronger
-context. All nine scenes are in `evidence/demo-run.log`. Scene 9 (vcguard) needs a trained, sealed
-model (`scripts/guard.sh data`, `train`, `ship`); in that run vcdemo lost a race against the
-hoarders and 17 of its 300 round trips failed until they were contained (see docs/AI.md).
+Rules for the video:
+- Nothing on screen shows a licence key, serial number, e-mail address or home path.
+- No performance figures (throughput, latency, stall times): the QNX non-commercial licence,
+  s. 4.6(i), forbids publishing performance evaluations without BlackBerry's written
+  approval. Counts, pass/fail results and ratios are shown instead.
+- QNX OS 8.0 is visible within the first 20 seconds.
 
-| time | scene | on screen | voice-over (short) |
+To re-record a scene on the target:
+
+```sh
+bash scripts/demo.sh N | while IFS= read -r l; do printf '%s\t%s\n' "$EPOCHREALTIME" "$l"; done > video/rec/sceneN.tsv
+```
+
+## Chapters
+
+| # | chapter | source | what it shows |
 |---|---|---|---|
-| 0:00–0:15 | hook: `demo.sh 7` (excerpt) | `>>> slay -s SEGV`, `>>> slay -s KILL`, then two identical SHA-256 lines | "This car update was decrypted by a crypto driver that I killed twice while it was working. The update is still bit-exact." |
-| 0:15–0:35 | title | README diagram | "Cars now run several operating systems in virtual machines on one chip. The standard way to give a VM crypto hardware is virtio-crypto. QNX 8.0 had no driver for it. I wrote one, plus a plugin for QNX's qcrypto library." |
-| 0:35–0:55 | `demo.sh 1` | `pci-tool` shows `1af4:1054`; `ls -l /dev/vcrypto` (0660); `pidin` uid 100 | "A user-space resource manager: libpci, DMA rings, an interrupt thread. After start-up it drops root and keeps only two abilities." |
-| 0:55–1:15 | `demo.sh 2`, `demo.sh 3` | KAT PASS, 75/75 == OpenSSL; `qcrypto.conf`, 12× PASS | "NIST vectors and random requests match OpenSSL byte for byte. Applications don't change: one line in qcrypto.conf sends a program to the device." |
-| 1:15–1:50 | `demo.sh 7` | HMAC ok, progress, SEGV/KILL, "reclaimed stale session", equal SHA-256, then `REJECTED`, no file | "The use case: an OTA update. It's authenticated first, then decrypted on the device. The driver crashes twice; the microkernel cleans up, the new instance reclaims the old device sessions, the plugin reconnects. Same hash. And one flipped byte is rejected before anything is written." |
-| 1:50–2:15 | `demo.sh 8` | SLM config, SEGV/KILL, `slm: ... terminated by uncaught signal`, 150/150, `slmctl stop` | "In a real system QNX's System Launch and Monitor starts the driver, restarts it, and stops it cleanly. There's also a mkqnximage option that builds it into an image." |
-| 2:15–2:40 | `demo.sh 6`, then `docs/SAFETY.md` | 86 PASS, fuzzer F1–F5 PASS; scroll the failure-mode table | "Clients are untrusted: 86 adversarial checks and a million fuzzed messages, no crash, no leak, every result correct. Every failure mode is written down with the test that shows it." |
-| 2:40–3:00 | outro | README roadmap | "Apache-2.0, build with three commands. virtio-mmio already runs on AArch64. Next: a QNX Hypervisor guest, SMMU, AES-GCM, and key handles so keys never leave the HSM." |
+| – | Hook | `demo.sh 7` | The driver is killed twice during an OTA install; the installed image is still bit-exact |
+| – | Context | drawn | Cars run several OSes as VMs; virtio-crypto is the standard device; no public QNX OS 8.0 driver found |
+| 01 | Driver | `demo.sh 1` | `1af4:1054` found by libpci, `/dev/vcrypto` mode 0660 owned by uid 100, the status page with interrupt-driven completions |
+| 02 | Correctness | `demo.sh 2` | NIST SP 800-38A vectors, then random requests compared with OpenSSL |
+| 03 | qcrypto | `demo.sh 3` | One tag in `qcrypto.conf` moves a program onto the device |
+| – | Under the hood | source code | Least privilege (`procmgr_ability`), the safe retry in the plugin |
+| 04 | OTA | `demo.sh 7` | Authenticated first, decrypted on the device, two crashes, stale session reclaimed, same SHA-256, a flipped byte rejected. The video stops after the first tampering test; the second one (a byte changed after the HMAC check) is in `evidence/demo-run.log` |
+| 05 | SLM | `demo.sh 8` | QNX System Launch and Monitor restarts the driver; 150 of 150 round trips; orderly stop |
+| 06 | Robustness | `demo.sh 6` | Adversarial checks, quotas, combine messages, fuzzer invariants F1–F5 |
+| 07 | vcguard | `demo.sh 9` | Hoarders starve a new client (KAT fails) without containment and not with it; every alert says why; the guard runs as uid 101 |
+| 08 | AArch64 | `demo-aarch64.sh 1 2` | The same driver on Arm over virtio-mmio, same checks |
+| – | Outro | drawn | What is shipped, what is next |
+
+Scenes 4 (crash recovery without SLM) and 5 (real-time: interrupt counters and priority
+inheritance, `vcadv prio`) are not in the video; their output is in
+[`evidence/demo-run.log`](../evidence/demo-run.log), together with all other scenes.

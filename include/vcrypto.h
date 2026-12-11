@@ -75,6 +75,7 @@ typedef struct {
 #define VCRYPTO_CLIENT_OPEN     1u      /* flags: the process has a descriptor open */
 #define VCRYPTO_CLIENT_LIMITED  2u      /* a monitor lowered its session quota or request rate */
 #define VCRYPTO_CLIENT_OVERFLOW 4u      /* pid -1: all clients that found no free slot */
+#define VCRYPTO_CLIENT_PROFILED 8u      /* a monitor applied its program's learned session quota */
 
 typedef struct {
     int32_t     pid;
@@ -109,7 +110,9 @@ typedef struct {
     uint64_t    tidmask;            /* bit (tid % 64) for every client thread seen */
     uint32_t    prio_max;
     int32_t     tids[4];            /* most recent distinct client threads */
-    uint32_t    reserved2;
+    uint32_t    served_prio_max;    /* highest priority the driver's own dispatch thread ran at
+                                       while serving this client: equal to prio_max when
+                                       priority inheritance works (vcadv prio checks it) */
 } vcrypto_client_stats_t;
 
 #define VCRYPTO_HI_PRIO         20  /* above the default priority of ordinary threads (10) */
@@ -132,11 +135,14 @@ typedef struct {
  */
 #define VCRYPTO_LIMIT_FLOOR     1u
 #define VCRYPTO_RATE_FLOOR      5u
+#define VCRYPTO_LIMIT_PROFILE   1u      /* flags: a learned per-program quota, applied before any
+                                           anomaly (preventive), not a containment: the client is
+                                           marked PROFILED, not LIMITED. Still tighten-only. */
 typedef struct {
     int32_t     pid;                /* -1: the overflow slot */
     uint32_t    max_sessions;
     uint32_t    max_rate;
-    uint32_t    reserved;
+    uint32_t    flags;              /* VCRYPTO_LIMIT_* */
 } vcrypto_client_limit_t;
 
 #define DCMD_VCRYPTO_INFO            __DIOF(_DCMD_MISC, 0x40, vcrypto_info_t)

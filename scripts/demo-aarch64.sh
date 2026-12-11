@@ -37,8 +37,8 @@ scene3() { banner "3. qcrypto apps, routed to the device or to software by qcryp
   t "cat qcrypto.conf; ./vcdemo check"; }
 scene4() { banner "4. Driver crashes twice under load - the app never notices"
   t "(sleep 2; echo '>>> slay -s SEGV devc-vcrypto'; slay -s SEGV devc-vcrypto; sleep 2; echo '>>> slay -s KILL devc-vcrypto'; slay -s KILL devc-vcrypto) & ./vcdemo loop 200; sleep 0.5; echo; grep -e exited -e reclaimed sup.log; pidin -p devc-vcrypto -f an"; }
-scene5() { banner "5. Status page through read(): interrupt-driven completions, no busy-waiting"
-  t "./vctest cross 5 >/dev/null; cat /dev/vcrypto"; }
+scene5() { banner "5. Real time: interrupt-driven completions, priority inheritance through message passing"
+  t "./vctest cross 5 >/dev/null; cat /dev/vcrypto; ./vcadv prio"; }
 scene6() { banner "6. Hostile clients: malformed requests, session abuse, combine messages, concurrency, fuzzing"
   t "./vcadv malformed | tail -1; ./vcadv session | grep -e S7 -e summary; ./vcadv io | tail -1; ./vccombo 16 65536 | tail -1; ./vccombo 4000 65536 | tail -1; ./vcadv conc 6 150 | tail -3; ./vcadv kill 10 | tail -1"
   t "./vcfuzz 25000 | grep -a -e killed -e PASS -e FAIL -e summary; cat /dev/vcrypto | grep -e sessions -e errors; pidin -p devc-vcrypto -f an"; }

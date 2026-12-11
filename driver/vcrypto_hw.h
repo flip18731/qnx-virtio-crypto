@@ -6,6 +6,8 @@
 #include "virtio.h"
 #include "../include/vcrypto.h"
 
+#define VCRYPTO_IRQ_PRIO 63    /* default interrupt thread priority (-P): highest unprivileged priority */
+
 #define VIRTIO_ID_CRYPTO_MODERN     0x1054  /* 0x1040 + device id 20 */
 
 /* 5.9.4 device configuration layout */
@@ -31,7 +33,7 @@ typedef struct {
     /* tunables, set before vcrypto_hw_open() (0 = default) */
     unsigned            spin;           /* post-kick spin iterations (0 = interrupt only) */
     unsigned            timeout_ms;     /* device timeout (default 5000) */
-    int                 irq_prio;       /* interrupt thread priority (default 21) */
+    int                 irq_prio;       /* interrupt thread priority (default VCRYPTO_IRQ_PRIO) */
     int                 use_mmio;       /* find the device on virtio-mmio instead of PCI */
     virtio_mmio_window_t mmio;          /* where to look when use_mmio is set */
 
@@ -45,8 +47,12 @@ typedef struct {
     pthread_t           irq_tid;
     int                 irq_id;
     volatile uint64_t   irq_count;
-    uint64_t            polled;     /* completions found by the post-kick spin */
-    uint64_t            waited;     /* completions after sleeping (irq or 1 ms poll) */
+    uint64_t            polled;     /* completions found by the optional post-kick spin (-s) */
+    uint64_t            at_once;    /* complete when first checked, before any sleep (QEMU's
+                                       builtin backend often completes during the kick) */
+    uint64_t            by_irq;     /* found after the interrupt thread woke the requester */
+    uint64_t            by_watchdog;/* found after a sleep that timed out: a lost interrupt,
+                                       or the polling mode when no interrupt is attached */
     uint64_t            requests, bytes, errors;
     uint32_t            sessions_open;
     uint64_t            sids[VCRYPTO_MAX_SESSIONS];  /* every open device session */

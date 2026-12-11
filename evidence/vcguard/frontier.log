@@ -1,0 +1,13 @@
+1444151728 3880 vcguard.model
+vcguard frontier: 102 normal windows of normal.csv as cover (0 flagged on their own, left out)
+attack intensity                                    |   median    worst | normal median  | covers never flagged
+hoard  sessions held                                |       10       10 |              1 | 0 of 102
+churn  creates+destroys / window, no cipher work    |      124      256 |             36 | 2 of 102
+probe  rejected requests / window                   |        0        0 |              0 | 0 of 102
+leak   sessions abandoned / window                  |        0        0 |              0 | 0 of 102
+open   descriptors opened / window                  |        7       16 |              0 | 0 of 102
+median / worst: the largest intensity that is never flagged, over all covers (worst = the cover
+that hides the most). Below it an attacker is never contained.
+Harm bound, hoarding: unflagged, one process holds at most 10 sessions; the learned quota caps a
+process of a program the model never saw at 16 anyway, so it gets at most 10 of the device's 256
+sessions without being flagged (26 such processes at once to take them all).

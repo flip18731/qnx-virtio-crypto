@@ -431,10 +431,11 @@ void virtio_pci_release(virtio_pci_t *vp)
     }
     if (vp->hdl) {
         /* stop the device from touching memory we are about to free */
-        pci_cmd_t cmd = 0;
-        if (pci_device_read_cmd(vp->bdf, &cmd) == PCI_ERR_OK) {
-            pci_device_write_cmd(vp->hdl, (pci_cmd_t)(cmd & ~PCI_CMD_BUSMASTER), NULL);
-        }
+        pci_cmd_t cmd = 0, now = 0;
+        pci_err_t err = pci_device_read_cmd(vp->bdf, &cmd);
+        if (err == PCI_ERR_OK) err = pci_device_write_cmd(vp->hdl, (pci_cmd_t)(cmd & ~PCI_CMD_BUSMASTER), &now);
+        if (err != PCI_ERR_OK) log_err("cannot turn off bus mastering: %s", pci_strerror(err));
+        else log_info("bus mastering off (PCI command 0x%x)", (unsigned)now);
         pci_device_detach(vp->hdl);
     }
     memset(vp, 0, sizeof(*vp));

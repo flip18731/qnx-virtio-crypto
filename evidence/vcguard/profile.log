@@ -1,0 +1,106 @@
+vcabuse hoard: pid 132988955 holds 47 session(s), then refused
+vcabuse hoard: pid 132988956 holds 44 session(s), then refused
+vcabuse hoard: pid 132988957 holds 41 session(s), then refused
+vcabuse hoard: pid 132988958 holds 40 session(s), then refused
+sessions open  : 65
+clients        : 7 tracked, 0 limited by a monitor, 5 under a learned quota, 0 untracked opens
+>>> a new client starts while the hoarders run
+KAT: 0 failed
+vcabuse hoard: done, 16 request(s) refused by a quota or rate limit
+--- vcguard
+vcguard: model v1 loaded (407 parameters, threshold 0.893), watching /dev/vcrypto, containing at evidence
+         1000 (+1 per anomalous window, -0.5 per normal one)
+vcguard: learned quota for vcdemo: 5 sessions per process (twice the most it held in normal use, +4 at least)
+vcguard: default quota for ab-hoard: 16 sessions per process (a program the model never saw)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 7.6 x threshold  evidence 1.0
+         why: most unusual: destroys 0.0x usual, sessions-held 16 (usual 0.809), request-size 0 (usual 2.15e+03), opens 8.0x usual
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 7.4 x threshold  evidence 1.0
+         why: most unusual: destroys 0.0x usual, sessions-held 16 (usual 0.809), request-size 0 (usual 2.15e+03), opens 8.0x usual
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 7.3 x threshold  evidence 1.0
+         why: most unusual: destroys 0.0x usual, sessions-held 16 (usual 0.809), opens 8.0x usual, request-size 0 (usual 2.15e+03)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 7.2 x threshold  evidence 1.0
+         why: most unusual: destroys 0.0x usual, sessions-held 16 (usual 0.809), opens 8.0x usual, request-size 0 (usual 2.15e+03)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 3.2 x threshold  evidence 2.0
+         why: normal at sessions-held 6.506 (now 16)
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 3.2 x threshold  evidence 2.0
+         why: normal at sessions-held 6.506 (now 16)
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 3.2 x threshold  evidence 2.0
+         why: normal at sessions-held 6.506 (now 16)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 3.2 x threshold  evidence 2.0
+         why: normal at sessions-held 6.506 (now 16)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 3.2 x threshold  evidence 3.0
+         why: normal at sessions-held 6.506 (now 16)
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 3.2 x threshold  evidence 3.0
+         why: normal at sessions-held 6.506 (now 16)
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 3.2 x threshold  evidence 3.0
+         why: normal at sessions-held 6.506 (now 16)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 3.2 x threshold  evidence 3.0
+         why: normal at sessions-held 6.506 (now 16)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 3.1 x threshold  evidence 4.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 3.1 x threshold  evidence 4.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 3.1 x threshold  evidence 4.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 3.1 x threshold  evidence 4.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 3.1 x threshold  evidence 5.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 3.1 x threshold  evidence 5.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 3.1 x threshold  evidence 5.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 3.1 x threshold  evidence 5.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: default quota for ?: 16 sessions per process (a program the model never saw)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 3.1 x threshold  evidence 6.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 3.1 x threshold  evidence 6.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 3.1 x threshold  evidence 6.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 3.1 x threshold  evidence 6.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 3.1 x threshold  evidence 7.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 3.1 x threshold  evidence 7.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 3.1 x threshold  evidence 7.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 3.1 x threshold  evidence 7.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 3.1 x threshold  evidence 8.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 3.1 x threshold  evidence 8.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 3.1 x threshold  evidence 8.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 3.1 x threshold  evidence 8.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 3.1 x threshold  evidence 9.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 3.1 x threshold  evidence 9.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 3.1 x threshold  evidence 9.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 3.1 x threshold  evidence 9.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 3.1 x threshold  evidence 10.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 3.1 x threshold  evidence 10.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 3.1 x threshold  evidence 10.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 3.1 x threshold  evidence 10.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988955 (ab-hoard) score 3.1 x threshold  evidence 11.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988956 (ab-hoard) score 3.1 x threshold  evidence 11.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988957 (ab-hoard) score 3.1 x threshold  evidence 11.0
+         why: normal at sessions-held 7.455 (now 16)
+vcguard: ANOMALY pid 132988958 (ab-hoard) score 3.1 x threshold  evidence 11.0
+         why: normal at sessions-held 7.455 (now 16)
+--- vcdemo (normal client)
+round trip  200: ok (0 failed so far)
+200 round trips, 0 failed

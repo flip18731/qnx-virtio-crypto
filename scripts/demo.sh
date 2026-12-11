@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 r() { bash scripts/dev.sh run "$1"; }
 banner() { printf '\n\033[1;36m=== %s ===\033[0m\n' "$*"; }
 scene1() { banner "1. QNX 8.0 finds the virtio-crypto PCI device, driver attaches (least privilege)"
-  r "[ -f supervise.pid ] && kill \$(cat supervise.pid) 2>/dev/null; slay -f devc-vcrypto >/dev/null 2>&1; sleep 0.5
+  r "pidin -f aA | grep vcrypto-supervise | grep -v grep | while read p x; do kill -9 \$p; done; slay -f devc-vcrypto >/dev/null 2>&1; slay -f devc-vcrypto >/dev/null 2>&1; sleep 0.5
      uname -a; pci-tool -v 2>/dev/null | grep -i -B1 -A2 1054 | head -8
      ./vcrypto-supervise.sh -v -U 100:100 -G 101 > sup.log 2>&1 & sleep 2
      ls -l /dev/vcrypto; pidin -p devc-vcrypto -f anU; cat /dev/vcrypto"; }
@@ -18,8 +18,8 @@ scene3() { banner "3. qcrypto apps, routed to the device or to software by qcryp
 scene4() { banner "4. Driver crashes twice under load - the app never notices"
   r "(sleep 2; echo '>>> slay -s SEGV devc-vcrypto'; slay -s SEGV devc-vcrypto; sleep 2; echo '>>> slay -s KILL devc-vcrypto'; slay -s KILL devc-vcrypto) &
      ./vcdemo loop 200; sleep 0.5; echo; grep -e exited -e reclaimed sup.log; pidin -p devc-vcrypto -f an"; }
-scene5() { banner "5. Status page through read(): interrupt-driven completions, no busy-waiting"
-  r "./vctest cross 5 >/dev/null; cat /dev/vcrypto"; }
+scene5() { banner "5. Real time: interrupt-driven completions, priority inheritance through message passing"
+  r "./vctest cross 5 >/dev/null; cat /dev/vcrypto; ./vcadv prio"; }
 scene6() { banner "6. Hostile clients: malformed requests, session abuse, combine messages, concurrency, fuzzing"
   r "./vcadv malformed | tail -1; ./vcadv session | grep -e S7 -e summary; ./vcadv io | tail -1; ./vccombo 16 65536 | tail -1; ./vccombo 4000 65536 | tail -1; ./vcadv conc 6 150 | tail -3; ./vcadv kill 10 | tail -1; ./vcfuzz 25000 | grep -a -e killed -e PASS -e FAIL -e summary; cat /dev/vcrypto | grep -e sessions -e errors; pidin -p devc-vcrypto -f an"; }
 scene7() { banner "7. Use case: OTA update - authenticate, decrypt on the device, survive two driver crashes, reject tampering"
@@ -40,7 +40,7 @@ scene8() { banner "8. Production start-up: QNX SLM launches, monitors and restar
     sed "s|/usr/sbin/devc-vcrypto|$TARGET_DIR/devc-vcrypto|" config/slm-vcrypto.xml > build/slm-vcrypto.xml
     qssh "mkdir -p $TARGET_DIR/slm"
     qscp "$S/usr/sbin/slm" "$S/bin/slmctl" "$S/usr/lib/libexpat.so.2" build/slm-vcrypto.xml "root@$QNX_SSH_HOST:$TARGET_DIR/slm/" ) >/dev/null 2>&1 || echo "copying slm from the SDP failed"
-  r "[ -f supervise.pid ] && kill \$(cat supervise.pid) 2>/dev/null; rm -f supervise.pid; slay -f devc-vcrypto >/dev/null 2>&1; sleep 1
+  r "pidin -f aA | grep vcrypto-supervise | grep -v grep | while read p x; do kill -9 \$p; done; slay -f devc-vcrypto >/dev/null 2>&1; rm -f supervise.pid; slay -f devc-vcrypto >/dev/null 2>&1; sleep 1
      chmod +x slm/slm slm/slmctl; export LD_LIBRARY_PATH=\$PWD/slm:\$LD_LIBRARY_PATH
      sed -n '/name=.devc-vcrypto./,/\/SLM:component/p' slm/slm-vcrypto.xml
      slm/slm -V slm/slm-vcrypto.xml > slm.out 2>&1 & sleep 2
@@ -54,5 +54,5 @@ scene9() { banner "9. A learned guard: abuse within the limits is contained, a n
   echo '--- without containment (report only): a new client while 4 hoarders hold the device'
   bash scripts/guard.sh control 2>&1 | grep -a -E '^>>>|KAT'
   echo '--- with containment'
-  bash scripts/guard.sh live 2>&1 | grep -a -v -i cygwin | grep -a -v FAST_CWD | grep -a -E '^>>>|KAT|vcabuse|contained|why: normal|^clients|^---|round trips|vcguard +101'; }
+  bash scripts/guard.sh live 2>&1 | grep -a -v -i cygwin | grep -a -v FAST_CWD | grep -a -E '^>>>|KAT|vcabuse|quota for|contained|why: normal|^clients|^---|round trips|vcguard +101'; }
 if [ -n "$1" ]; then "scene$1"; else scene1; scene2; scene3; scene4; scene5; scene6; scene7; scene8; scene9; fi

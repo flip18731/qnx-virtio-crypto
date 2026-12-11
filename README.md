@@ -1,18 +1,138 @@
-# devc-vcrypto — a virtio-crypto driver and qcrypto plugin for QNX OS 8.0
+<p align="center"><img src="branding/logo-light-1200.png" alt="vcrypto" width="420"></p>
 
-**QNX Global Hackathon 2026 · Category: Low-level Software**
+# devc-vcrypto: a virtio-crypto driver for QNX OS 8.0 virtual machines
 
-`devc-vcrypto` is a user-space QNX 8.0 driver for the
-[virtio-crypto](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) device, on
-**x86_64 over PCI** (`1af4:1054`) and on **AArch64 over virtio-mmio** (QEMU `virt`, see
-[docs/AARCH64.md](docs/AARCH64.md)). It also adds `qcrypto-vcrypto.so`, a plugin for the QNX cryptography library.
-The plugin lets qcrypto applications offload AES to the device without code changes. A line in
-`qcrypto.conf` chooses which programs use it.
+**QNX Global Hackathon 2026 · Category: Low-level Software · Licence: Apache-2.0**
 
-**Novelty.** As of 10 Dec 2026 I found no public virtio-crypto driver for QNX, neither in
-QNX's own repositories and documentation nor on GitHub. The closest related work is [kodebooth/qnx-virtio](https://github.com/kodebooth/qnx-virtio)
-(MIT): a generic virtio library for QNX with a GPIO driver, no crypto device and no qcrypto
-integration. This project shares no code with it.
+**The problem.** Cars now run several operating systems as virtual machines on one chip. The
+crypto engine belongs to the host, but the guests need it too: for signed and encrypted
+updates, for secure messages, for TLS. The standard way to pass a crypto engine into a VM is the
+virtio-crypto device, and I found no public driver for it on QNX OS 8.0 (checked 10 Dec 2026). A crypto driver is also a risk: if
+it crashes inside a monolithic kernel, the whole system goes down.
+
+**The result.**
+- `devc-vcrypto`, a QNX 8.0 driver for virtio-crypto, on **x86_64 (PCI)** and **AArch64 (virtio-mmio)**.
+- **Unchanged applications** use it: a plugin connects it to QNX's own crypto library
+  (qcrypto), and one line in `qcrypto.conf` moves a program onto the device.
+- **The driver can crash during a request.** QNX restarts it as an ordinary process, it cleans
+  up the device, and the application keeps running with correct output. Scene 7 of the demo
+  installs an encrypted, authenticated update while the driver is killed twice; the installed
+  image is bit-exact.
+- **Clients are untrusted**: 86 hostile-client checks and 1,000,000 fuzzed messages, with no crash.
+
+**How.** A user-space resource manager (`/dev/vcrypto`) built from the QNX SDP 8.0 driver
+building blocks: libpci, DMA memory, split virtqueues, an interrupt thread, QNX message passing.
+
+**Tested, and not tested.** Everything here runs on QNX OS 8.0 in QEMU (x86_64 and AArch64).
+It is a working building block, not a production automotive service:
+- tested against QEMU's virtio-crypto device (builtin backend), not on physical hardware and
+  not under a hypervisor such as the QNX Hypervisor;
+- AES-CBC only, because that is what the QEMU backend offers; no AES-GCM or other AEAD yet;
+- no SMMU confinement of device DMA after a hard driver crash (see [docs/SAFETY.md](docs/SAFETY.md), D7);
+- legacy INTx interrupts, one request in flight per device;
+- no performance figures are published (QNX non-commercial licence, s. 4.6(i)).
+
+## At a glance
+
+| | Result | Evidence |
+|---|---|---|
+| Correct crypto | NIST SP 800-38A vectors pass; 75/75 random requests byte-identical to OpenSSL | [`evidence/demo-run.log`](evidence/demo-run.log) scene 2 |
+| Unchanged applications | 12/12 qcrypto checks, hw output == `qcrypto-openssl-3.so` | scene 3 |
+| Survives driver crashes | `SIGSEGV` + `SIGKILL` under load: 200/200 round trips correct | scene 4 |
+| Real-time behaviour | Completions are woken by interrupt (the status page counts how each was found); priority inheritance measured: a client at priority 30 is served by a driver thread at 30, one at 7 at 7 | scene 5 (`vcadv prio`) |
+| Real use case | OTA image authenticated, decrypted on the device, installed across two driver crashes; same SHA-256; tampered copy rejected, nothing written | scene 7 |
+| Production start-up | QNX SLM starts, restarts (150/150 correct) and stops the driver | scene 8, [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml) |
+| Hostile clients | 86 adversarial checks; 1 000 000 fuzzed messages: 0 crashes, 0 hangs, 0 leaked device sessions, all oracle checks correct | scene 6, [`evidence/fuzz-run.log`](evidence/fuzz-run.log) |
+| Two architectures | Same source on aarch64le (QEMU `virt`) over a new virtio-mmio transport | [`evidence/aarch64-run.log`](evidence/aarch64-run.log), [docs/AARCH64.md](docs/AARCH64.md) |
+| Optional learned guard | Contains abuse that stays inside the quotas (churn, hoarding, id probing, descriptor abuse, priority abuse); no normal process limited. A new client during hoarding: 2 failed known-answer tests without it, 0 with it. Only a little better than simple rules plus a z-score combined | [docs/AI.md](docs/AI.md), [`evidence/vcguard/`](evidence/vcguard/) |
+| Designed failure behaviour | 47 failure modes with detection and reaction; 35 covered by an automated test or a logged run, the rest by review (named in the table) | [docs/SAFETY.md](docs/SAFETY.md) |
+
+**New to QNX drivers?** The [codelab](codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md)
+(in the format of the official QNX codelabs) takes you from an empty folder to this driver running
+in QEMU, then through it step by step: libpci, DMA memory, virtqueues, interrupt thread, resource
+manager, least privilege, crash recovery and hostile clients. Every expected output in it is from
+a real run from scratch.
+
+## Why QNX makes this possible
+
+Five QNX decisions do the real work here:
+
+1. **A driver is an ordinary process.** When it crashes, QNX reclaims its memory and pci-server
+   releases its device; a supervisor or QNX SLM starts a fresh one. Applications see one reconnect, not a
+   system reset (scenes 4, 7, 8).
+2. **Message passing is the only link.** Applications and driver share no memory. Each request
+   is one `devctlv()` message, and the driver's thread runs at the priority of the client it
+   serves (priority inheritance, measured in scene 5).
+3. **Resource managers know when a client dies.** The driver keeps each client's device sessions
+   in its open-file control block. When a client process dies, QNX closes it and the driver frees
+   that client's sessions.
+4. **Least privilege for drivers.** After start-up the driver keeps one process ability
+   (interrupts, `procmgr_ability`), locks everything else away, including port I/O, and, started with `-U uid:gid` as in
+   the demo and the SLM configuration, stops being root.
+5. **One crypto API for everything.** Applications use qcrypto; `qcrypto.conf` decides per
+   program whether a request goes to the device or stays in software, without code changes.
+
+How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-linux-port).
+
+## Category fit
+
+- **Low-level Software: a device driver.** QNX OS 8.0's Driver Development Kits cover character
+  I/O and UART, I2C, SPI, HID, touch, network, CAN and Screen
+  ([DDK guide](https://www.qnx.com/developers/docs/qnxeverywhere/com.qnx.doc.ddk/topic/about.html)).
+  There is no DDK class for virtio or crypto devices, so `devc-vcrypto` is built on the documented
+  driver building blocks of QNX SDP 8.0, the same ones those DDKs use:
+  - `libpci` / `pci-server` for discovery and BAR mapping;
+  - the resource-manager framework (`resmgr`, `iofunc`, `dispatch`) for `/dev/vcrypto`;
+  - the kernel's interrupt and physical-memory APIs (`InterruptAttachEvent`, `InterruptWait`,
+    `mmap(MAP_PHYS)`, `mem_offset64`).
+- **Why not a devcrypto plugin?** QNX 8.0 also has `devcrypto`, a `/dev/crypto` service with a
+  plugin API for software or hardware backends
+  ([docs](https://qnx.com/developers/docs/8.0/com.qnx.doc.qnxos.devcrypto/topic/manual/devcrypto_intro.html)).
+  I chose a separate resource manager plus a qcrypto plugin for three reasons: the driver runs in
+  its own process with its own abilities, so a device fault restarts only the driver; qcrypto is
+  the API QNX applications already use, with per-program routing in `qcrypto.conf`; and the
+  driver can keep per-client state (sessions, limits, telemetry). A devcrypto backend that
+  forwards to `/dev/vcrypto` would make the device usable through both APIs; it is on the
+  roadmap and not built.
+- **QNX-specific technologies** (bonus): message passing with priority inheritance, a resource
+  manager with a custom OCB, microkernel fault isolation, `procmgr_ability`, a `SCHED_FIFO`
+  interrupt thread, System Launch and Monitor, a `mkqnximage` option, qcrypto routing, `slog2`.
+
+## Judging criteria and where to find the evidence
+
+| Criterion | What to look at |
+|---|---|
+| **Technological implementation** | <ul><li>A complete driver: virtio 1.x modern PCI and virtio-mmio transports, split virtqueues, DMA bounce buffer, interrupt thread, session management, start-up reclaim after a crash.</li><li>A qcrypto plugin with transparent reconnect.</li><li>86 adversarial checks and a 1 000 000-message fuzzer with an OpenSSL oracle.</li><li>Evidence: [`evidence/`](evidence/), [code tour](#code-tour).</li></ul> |
+| **Design** | <ul><li>For the integrator: one config line, a plain-text status page (`cat /dev/vcrypto`), an SLM configuration and a `mkqnximage` option.</li><li>A strict process boundary: the plugin and the driver share no memory, only messages. Clients are untrusted.</li><li>Failure behaviour is written down with the test or review that covers it ([docs/SAFETY.md](docs/SAFETY.md)).</li></ul> |
+| **Potential impact** | See [Why it matters](#why-it-matters). In short: QNX guests in consolidated vehicle computers and in virtualised development and CI can use the host's crypto engine through a standard device, with no application changes. A driver crash does not take the system down. |
+| **Innovation & AI creativity** | <ul><li>I found no public virtio-crypto driver for QNX (checked 10 Dec 2026).</li><li>An optional learned guard, `vcguard`, trained *on the QNX target* in plain C from normal traffic only. It can only *tighten* a misbehaving client's limits, through the driver; its model is sealed with the project's OTA tool and installed through the device it protects. Its limits are measured and published ([docs/AI.md](docs/AI.md)).</li></ul> |
+
+## Why it matters
+
+- **Vehicles consolidate.** Cars and machines are moving from dozens of control units to a few
+  large SoCs. Several operating systems run on them side by side under a hypervisor, and the
+  guests still need crypto:
+  - authenticated and encrypted OTA updates (UN R156 asks for a secure update process);
+  - message authentication such as AUTOSAR SecOC;
+  - TLS to back-end services;
+  - storage encryption.
+
+  The host usually owns the crypto engine. **virtio-crypto** is the OASIS-standard way to pass it
+  into a VM, and Linux guests have had a driver for years. QNX 8.0 guests had none.
+- **No application changes.** Applications keep the standard qcrypto API. Integrators choose
+  per program, in `qcrypto.conf`, what runs on the device and what stays in software.
+- **Crash isolation, shown live.** A fault in the crypto driver costs one process restart, not
+  an ECU reset. Applications see no failed operation in the crash scenes (scenes 4, 7 and 8).
+- **Engineering evidence that a cybersecurity process can reuse.** ISO/SAE 21434 asks for
+  threat analysis and verified countermeasures. [docs/SAFETY.md](docs/SAFETY.md) lists every
+  failure mode with its detection, its reaction and the test or review that covers it. It is not a
+  certified safety case; it is the material one would start from.
+- **Who would use it:**
+  - integrators of QNX guests on a hypervisor that offers a virtio-crypto backend;
+  - teams that run QNX in QEMU/KVM for development and CI and want the same crypto path as on
+    the target.
+
+## Architecture
 
 ```
  app (qcrypto API, unchanged)          app tagged "sw"
@@ -24,127 +144,47 @@ integration. This project shares no code with it.
         │ devctlv(DCMD_VCRYPTO_CIPHER)  ◄── QNX message passing, the only link
         ▼
  devc-vcrypto  (resource manager, own process, uid 100, minimal abilities, /dev/vcrypto 0660)
-        │ split virtqueues, DMA bounce buffer, INTx interrupt thread
-        ▼
- virtio-crypto device: PCI on x86_64, virtio-mmio on AArch64  (QEMU cryptodev here)
+        │ split virtqueues, DMA bounce buffer, interrupt thread          ▲ per-client telemetry,
+        ▼                                                                │ tighten-only limits
+ virtio-crypto device: PCI on x86_64, virtio-mmio on AArch64        vcguard (uid 101, optional)
 ```
 
-## Why this is a QNX driver, not just a Linux port
+## Design decisions
 
-| QNX feature | How it is used |
-|---|---|
-| **Resource manager** (`resmgr`/`iofunc`) | `/dev/vcrypto` serves a text status page through `read()`/`pread()` and sessions/cipher operations through `devctl()`.<br><br>A custom OCB tracks each client's sessions. When a client closes the device or **dies**, the kernel closes its OCB and the driver destroys that client's device sessions. |
-| **Message passing** | The plugin and the driver share no memory and no state. Each request is one `devctlv()`: header, IV and data are gathered straight from the application's buffers, and the result is scattered straight into its output buffer.<br><br>The driver works in place in its receive buffer and answers with `MsgReplyv` (3 IOVs). Priority inheritance through message passing means the driver serves a request at the client's priority. |
-| **Microkernel fault isolation** | Scene 4 of the demo: the driver is killed with `SIGSEGV`, then with `SIGKILL`, while an application encrypts. The supervisor restarts it, and the plugin reconnects, re-keys and keeps its CBC chaining state.<br><br>Result: **200/200 round trips correct** across both crashes. |
-| **Least privilege** | After initialisation the driver keeps only the `io` and `interrupt` abilities (`procmgr_ability`, locked). With `-U uid:gid` it also stops running as root.<br><br>The node is `0660`, owned by that uid/gid. See [Security model](#security-model). |
-| **libpci / pci-server** | `pci_device_find/attach(EXCLUSIVE)`, BAR mapping through `pci_device_map_as`, a walk of the virtio vendor capabilities through `pci_device_cfg_rd*`, and bus mastering. Bus mastering is turned off again on shutdown. |
-| **Interrupts** | `InterruptAttachEvent` + `InterruptWait` in a dedicated `SCHED_FIFO` thread (priority 21, set with `-P`). It acknowledges through the ISR register and calls `InterruptUnmask` (`_NTO_INTR_FLAGS_TRK_MSK`). No code runs in kernel ISR context.<br><br>The interrupt path is the default; a post-kick spin (`-s N`) is optional. |
-| **Physical memory for DMA** | `mmap(MAP_PHYS\|MAP_ANON)` + `mem_offset64()` for the rings and the bounce buffer. The memory is uncached on non-x86. Keys and plaintext are wiped from the bounce buffer and the receive buffer after every request, including on error paths. |
-| **qcrypto plugin API** | `qcrypto_plugin_ops`, `register_algorithm()`, and the cipher ops `init/encrypt/decrypt/final`. Algorithms are registered only if the device advertises them in `cipher_algo_l`.<br><br>When a context is re-initialised with the same key and direction, it keeps its device session. |
-| **qcrypto.conf tags** | Per-program routing: `vcrypto tags=hw` / `openssl-3 tags=*`. If the driver isn't running, the plugin registers nothing and qcrypto falls through to software. |
-| **slog2, procmgr_daemon, signals** | Logs go to slog2. `SIGTERM` is handled by a `sigwait()` thread that performs an orderly shutdown: it destroys every device session, resets the device and turns off bus mastering. |
+| Decision | Why | Cost |
+|---|---|---|
+| Driver in its own process, plugin talks to it only by messages | A driver fault cannot corrupt an application, and the driver can be restarted under load (scenes 4, 7, 8) | One message round trip per request |
+| Bounce buffer instead of mapping client memory for DMA | The device never sees application memory; keys and data are wiped after each request | One copy per request |
+| One request in flight per device | Simple, provably correct ordering for CBC chaining and session state | No parallelism inside the device (roadmap: multi-queue) |
+| Exit on device timeout instead of recovering in place | After a timeout the ring state is unknown; a fresh instance resets the device | A restart, which the plugin hides from applications |
+| The learned guard can only tighten, through the driver | A wrong or compromised model can make the service stricter for one client, never weaker | False positives are sticky until the process exits |
 
-## Results (QNX OS 8.0.0 x86_64 in QEMU)
+## Code tour
 
-The full log of one run of all nine demo scenes is in [`evidence/demo-run.log`](evidence/demo-run.log).
+| File | Function | What to look for |
+|---|---|---|
+| [`driver/virtio_pci.c`](driver/virtio_pci.c) | `virtio_pci_find` | `pci_device_find`, `pci_device_attach(EXCLUSIVE_OWNER)`, the walk of the virtio vendor capabilities, BAR mapping |
+| | `virtio_mmio_find` | the same device on AArch64 without PCI |
+| | `dma_alloc` | `mmap(MAP_PHYS\|MAP_ANON)` + `mem_offset64`, uncached on non-x86 |
+| | `vq_submit`, `vq_poll_used` | the split virtqueue, with memory barriers |
+| [`driver/vcrypto_hw.c`](driver/vcrypto_hw.c) | `irq_thread` | `InterruptAttachEvent` + `InterruptWait` in a `SCHED_FIFO` thread; ISR ack and `InterruptUnmask` |
+| | `submit_and_wait` | kick and sleep until the interrupt thread signals; device timeout marks the device broken |
+| | `vcrypto_hw_reclaim` | a new instance destroys the sessions a killed one left in the device |
+| | `vcrypto_hw_close` | orderly shutdown: destroy sessions, reset the device, turn off bus mastering |
+| [`driver/main.c`](driver/main.c) | `devctl_checked` | rejects combine messages and checks open mode before any parsing |
+| | `devctl_handler` | validates every length and id against the received size; `MsgReplyv` with 3 IOVs |
+| | `ocb_calloc`, `ocb_free` | the custom OCB: sessions belong to a descriptor and die with it |
+| | `drop_privileges` | `procmgr_ability`: keep only `interrupt`, lock, drop root; on x86 the dispatch thread gives up port I/O first |
+| | `revoke`, `session_limit` | tighten-only limits from a monitor; the optional fail-safe quota |
+| [`plugin/qcrypto_vcrypto.c`](plugin/qcrypto_vcrypto.c) | `plugin_init` | registers only the algorithms the device advertises |
+| | `dev_cipher`, `reconnect` | one `devctlv` per request; reconnect and a safe single retry after a driver restart |
+| [`tools/vcguard.c`](tools/vcguard.c) | `cmd_train`, `score_ens`, `canaries` | on-target training, the ensemble score, the canary gate |
+| | `contain`, `set_limit` | tighten-only containment through `DCMD_VCRYPTO_CLIENT_LIMIT` |
 
-- **NIST SP 800-38A** CBC-AES128/256 known-answer tests: PASS. ECB and CTR are reported as skipped because the
-  QEMU builtin backend offers only CBC.
-- **Device == OpenSSL**: 75/75 random requests (1 B to 64 KiB, AES-128/192/256-CBC), and decrypt(encrypt(x)) == x.
-- **Through qcrypto**: 12/12 checks.
-  - Covered: 3 key sizes × (no padding, PKCS7, ISO 7816, and in-place `in == out`).
-  - Output is byte-identical to `qcrypto-openssl-3.so`, with random sizes and odd chunking (1 B to 70 KB per update).
-- **Crash recovery**: two driver crashes under load, 0 failed operations.
-  - The new instance reclaims the device sessions the crashed one left behind.
-- **Hostile clients** (scene 6, `tests/`): 86 checks pass, plus 5 fuzzing invariants.
-  - 54 malformed-request checks.
-  - 17 session-abuse checks, including a per-process quota.
-  - 9 I/O-semantics checks.
-  - 2 combine-message attacks.
-  - 3 concurrency checks: 6 processes plus 8 threads in parallel, checked against OpenSSL.
-  - 1 check that kills clients in the middle of a request.
-- **Fuzzing** (`tests/fuzz.c`): **1 000 000 random messages** from 4 parallel processes (seed 20261210):
-  0 driver crashes or restarts, 0 hangs, 0 leaked sessions, and all 15 628 OpenSSL oracle checks during
-  fuzzing correct. Log: [`evidence/fuzz-run.log`](evidence/fuzz-run.log).
-- **Use case: OTA update** (scene 7, `tools/vcota.c`): a 12 MiB update image is authenticated
-  (HMAC-SHA256), decrypted on the device and installed atomically while the driver is killed
-  twice (`SIGSEGV`, `SIGKILL`). The installed image has the same SHA-256 as the original. A
-  copy with one flipped byte is rejected and nothing is written. The decrypt pass computes
-  the HMAC again over the bytes it decrypts, so a file changed after the check is rejected too.
-- **Production start-up** (scene 8): QNX SLM starts the driver from
-  [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml), restarts it after `SIGSEGV` and
-  `SIGKILL` (150/150 round trips correct), and stops it in order with `slmctl`.
-- **Failure modes**: [`docs/SAFETY.md`](docs/SAFETY.md) lists every failure mode of driver,
-  clients, plugin and key handling, with detection, reaction and the test that shows it.
+There are about 6 100 lines of C: 2 700 in the driver, the plugin and the ABI header, and the
+rest in the tools and tests. The build uses `-Wall -Wextra -Wshadow` and has no warnings.
 
-**Performance figures are deliberately not published.** The QNX non-commercial development
-licence (s. 4.6(i)) does not allow publishing the results of performance evaluations without
-BlackBerry's written approval. `vctest bench` and `vcdemo bench` are in the repository so that
-you can measure on your own system. Under QEMU TCG any such numbers would describe the
-emulator, not crypto hardware.
-
-## Security model
-
-| | |
-|---|---|
-| **Trust boundary** | Clients are untrusted. Every length, IV size, key size, session id and open mode is checked before the device is touched.<br><br>Requests that are part of a combine message are rejected. Until this was fixed, such a message let a client make the driver read and write past its receive buffer. The regression test is `tests/combo.c`. |
-| **Who may use the device** | `/dev/vcrypto` is `0660` and belongs to the `-U uid:gid` of the driver, so access is granted through group membership. Root clients are always allowed.<br><br>`O_RDONLY` descriptors may only read the status and `DCMD_VCRYPTO_INFO`. |
-| **Isolation between clients** | Sessions belong to the descriptor that created them. Another descriptor or process gets `ENOENT` for them, and they are destroyed when the descriptor closes.<br><br>Quotas: 64 sessions per descriptor and 64 per process; the device has 256 in total. |
-| **Driver privileges** | After init, only the `io` and `interrupt` abilities remain, locked, and the driver drops root with `-U`. `pidin -f anU` shows the uid. |
-| **Key material** | The driver copies a key into the DMA bounce buffer for the duration of one control request and then wipes it. It never stores a key. The receive buffer is wiped after every request, including errors.<br><br>The **plugin** keeps a copy of the key in the application's own process for the lifetime of the qcrypto context. This lets it re-create its session transparently after a driver restart. The copy is compared in constant time and wiped when the context is released.<br><br>`make PLUGIN_NO_KEY_CACHE=1` (after `make clean`) builds a plugin that keeps **no** key copy. After a driver restart the next request then fails with `QCRYPTO_R_EIO`, and the application re-initialises the context with its key.<br><br>**Keys still pass through the guest.** virtio-crypto has no key handles: a session is created by sending the raw key to the device. The driver keeps keys out of its own memory, but the guest kernel and application have seen them. Keys that never leave an HSM need a backend with key IDs, which the virtio-crypto spec does not define today; see Roadmap. |
-| **Device memory safety** | On shutdown the device is reset and bus mastering is turned off before memory is freed.<br><br>After a hard crash (SIGKILL) the device may still hold ring addresses. QEMU completes requests synchronously, but on real hardware this window should be closed with the SMMU (`smmuman`); see Roadmap. |
-| **Device timeout** | If the device does not complete a request within `-t` ms (default 5000), the ring state is unknown and a late DMA could corrupt the next request. The driver therefore exits rather than guess. The supervisor starts a fresh instance that resets the device, and clients reconnect. |
-
-## Learned abuse guard (vcguard)
-
-Quotas stop a client from taking *too much*. They do not stop abuse *within* the limits:
-session churn, four processes that each take 64 sessions until the device is full, probing
-session ids. `vcguard` is a separate process that learns what normal use of
-`/dev/vcrypto` looks like from per-client counters the driver exports
-(`DCMD_VCRYPTO_CLIENTS`). When one client stops looking normal, vcguard asks the driver to
-**tighten** that client's limits (`DCMD_VCRYPTO_CLIENT_LIMIT`). The driver never loosens a
-limit, so the learned part can only ever take privileges away.
-
-- **Model:** a one-class ensemble of a small autoencoder (339 parameters) and a Mahalanobis
-  distance, trained on the QNX target in plain C from normal traffic only, with thresholds
-  calibrated on processes the model never saw.
-- **Result** on a held-out recording, 5 seeds: every churn, squat, scan, descriptor-abuse and
-  hoarding process contained, no normal process contained. Of six attacks written *after*
-  the model was frozen, three are contained, including one that forks a new process per
-  burst. Churn-type attacks are odd only in the *combination* of features, so a per-feature
-  outlier test (max-|z|) misses them; three hand-written rules miss descriptor abuse, a
-  slow id scan, a session leak and every vcadv process. Against rules and max-|z|
-  *combined* the model is not uniformly better: it adds the slow scan and 2 more vcadv
-  processes, the combination adds one burst attack (pulse). The model needs no attack
-  knowledge; the rules were written for the attacks.
-- **Live:** while four hoarders hold the device, a new client fails without containment
-  (KAT: 2 failed) and succeeds with it (0 failed). The guard runs as uid 101, not root.
-- **Honest limits:** a legitimate application left out of training gets limited; a client that behaves exactly
-  like a legitimate one, or abuses its *priority* at normal volume, is not detected.
-- **Safety contract:** tighten-only, floors, bounded branch-free inference, fail-closed on bad
-  input, canaries, model sealed with `vcota` and installed through the device, rollback
-  refused by the driver (raise-only minimum), least privilege, limits restored after a driver restart, optional fail-safe
-  quota when the guard dies (`-F`).
-
-Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
-[docs/MODEL_CARD.md](docs/MODEL_CARD.md).
-
-## Real-time behaviour
-
-- **Priorities.** The dispatch thread runs at the priority of the client it serves, because priority
-  inheritance comes with QNX message passing. The interrupt thread runs at `SCHED_FIFO` 21
-  (`-P`), so a busy mid-priority application cannot delay a completion.
-- **Serialisation.** There is one request in flight per device: one data queue and one dispatch
-  thread. A high-priority client waits at most for the request that is already on the device;
-  the request size limit (64 KiB, `max key / req` on the status page) bounds that wait.
-- **No busy-waiting by default.** Completions arrive by interrupt (`completions: 0 by
-  spin-poll, N after sleep` on the status page). `-s N` enables a bounded spin for
-  latency-sensitive systems.
-- **Bounded failure.** A hung device costs at most `-t` ms. After that the driver exits and is
-  restarted. A client waiting across a crash and restart retries for at most 3 s before it gets
-  an error.
-
-## Build and run
+## Quick start
 
 Requirements:
 - QNX SDP 8.0 (free non-commercial licence), with `qnxsdp-env.sh` sourced or `QNX_SDP` set.
@@ -160,8 +200,8 @@ source ~/qnx800/qnxsdp-env.sh
 mkqnximage --type=qemu --arch=x86_64 --ssh-ident=$HOME/.ssh/id_ed25519.pub
 cd -
 
-# 1. boot QNX with a virtio-crypto device. Linux: runs in the foreground with the serial
-#    console, so use a second terminal for the next steps (KVM is used if available).
+# 1. boot QNX with a virtio-crypto device (Linux: foreground with the serial console,
+#    use a second terminal for the next steps; KVM is used if available)
 scripts/start-qemu.sh ~/qnx-image
 # Windows (PowerShell), waits for "Startup complete":
 #   powershell -ExecutionPolicy Bypass -File scripts\start-qemu.ps1 -Image C:\path\to\qnx-image [-Accel whpx]
@@ -180,9 +220,7 @@ On the target, by hand:
 
 ```sh
 cd /tmp/vc
-./devc-vcrypto -U 100:100 -G 101   # daemonizes; -d foreground, -v verbose, -V oldest guard model, see -h
-                                   # -G: uid that may read telemetry and set limits (vcguard)
-                                   # -F n: fail-safe session quota while no monitor polls
+./devc-vcrypto -U 100:100 -G 101   # daemonizes; -d foreground, -v verbose, see -h
 cat /dev/vcrypto                   # status page
 ./vctest kat
 ./vctest cross 25
@@ -194,94 +232,228 @@ export LD_LIBRARY_PATH=/tmp/vc QCRYPTO_CONF=/tmp/vc/qcrypto.conf
 ./vcota keygen k; ./vcota seal k image image.sealed; ./vcota install k image.sealed installed
 ```
 
-Driver options:
+`make ARCH=aarch64le` builds every component for AArch64. On QEMU `virt` the driver uses the
+virtio-mmio transport (`devc-vcrypto -M qemu-virt`); see [docs/AARCH64.md](docs/AARCH64.md).
+
+## Why this is a QNX driver, not just a Linux port
+
+| QNX feature | How it is used |
+|---|---|
+| **Resource manager** (`resmgr`/`iofunc`) | `/dev/vcrypto` serves a text status page through `read()`/`pread()` and sessions/cipher operations through `devctl()`.<br><br>A custom OCB tracks each client's sessions. When a client closes the device or **dies**, the kernel closes its OCB and the driver destroys that client's device sessions. |
+| **Message passing** | The plugin and the driver share no memory and no state. Each request is one `devctlv()`: header, IV and data are gathered straight from the application's buffers, and the result is scattered straight into its output buffer.<br><br>The driver works in place in its receive buffer and answers with `MsgReplyv` (3 IOVs). Priority inheritance through message passing means the driver serves a request at the client's priority. The driver records the priority its dispatch thread actually ran at per client, and `vcadv prio` (scene 5) checks it for a client at priority 30 and one at 7. |
+| **Microkernel fault isolation** | Scene 4 of the demo: the driver is killed with `SIGSEGV`, then with `SIGKILL`, while an application encrypts. The supervisor restarts it, and the plugin reconnects, re-keys and keeps its CBC chaining state.<br><br>Result: **200/200 round trips correct** across both crashes. |
+| **Least privilege** | After initialisation the driver keeps only the `interrupt` ability (`procmgr_ability`, locked); port I/O is denied too. On x86, libpci needs port I/O for PCI config space: only the signal thread keeps that I/O privilege level, for the orderly shutdown, and it never handles a client message. The thread that parses client messages and the interrupt thread give it up before the driver is ready. With `-U uid:gid` it also stops running as root.<br><br>The node is `0660`, owned by that uid/gid. See [Security model](#security-model). |
+| **libpci / pci-server** | `pci_device_find/attach(EXCLUSIVE)`, BAR mapping through `pci_device_map_as`, a walk of the virtio vendor capabilities through `pci_device_cfg_rd*`, and bus mastering. Bus mastering is turned off again on shutdown. |
+| **Interrupts** | `InterruptAttachEvent` + `InterruptWait` in a dedicated `SCHED_FIFO` thread (priority 63, the highest unprivileged priority; set with `-P`). It acknowledges through the ISR register, calls `InterruptUnmask` (`_NTO_INTR_FLAGS_TRK_MSK`) and reads the ISR register once more, so a completion during the unmask cannot leave the line stuck. No code runs in kernel ISR context.<br><br>The QNX 8.0 programmer's guide calls an interrupt service thread (`InterruptAttachThread()`) the preferred method and attaching an event, as done here, the alternative ([docs](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.prog/topic/inthandler_Thread_or_Event.html)). Both keep driver code out of kernel ISR context. Moving to an interrupt service thread is on the roadmap. |
+| **Physical memory for DMA** | `mmap(MAP_PHYS\|MAP_ANON)` + `mem_offset64()` for the rings and the bounce buffer. The memory is uncached on non-x86. Keys and plaintext are wiped from the bounce buffer and the receive buffer after every request, including on error paths. |
+| **qcrypto plugin API** | `qcrypto_plugin_ops`, `register_algorithm()`, and the cipher ops `init/encrypt/decrypt/final`. Algorithms are registered only if the device advertises them in `cipher_algo_l`.<br><br>When a context is re-initialised with the same key and direction, it keeps its device session. |
+| **qcrypto.conf tags** | Per-program routing: `vcrypto tags=hw` / `openssl-3 tags=*`. If the driver isn't running, the plugin registers nothing and qcrypto falls through to software. |
+| **SLM, mkqnximage** | [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml) starts the driver once `/dev/pci` exists, holds back dependants until `/dev/vcrypto` exists, and restarts it after a crash (scene 8). [`config/mkqnximage/opt_vcrypto`](config/mkqnximage/opt_vcrypto) adds the driver, the plugin and a `qcrypto.conf` to an image. |
+| **slog2, procmgr_daemon, signals** | Logs go to slog2. `SIGTERM` is handled by a `sigwait()` thread that performs an orderly shutdown: it destroys every device session, resets the device and turns off bus mastering. |
+
+## Results (QNX OS 8.0.0 x86_64 in QEMU)
+
+The full log of one run of all nine demo scenes is in [`evidence/demo-run.log`](evidence/demo-run.log).
+
+- **NIST SP 800-38A** CBC-AES128/256 known-answer tests: PASS. ECB and CTR are reported as skipped because the
+  QEMU builtin backend offers only CBC.
+- **Device == OpenSSL**: 75/75 random requests (1 B to 64 KiB, AES-128/192/256-CBC), and decrypt(encrypt(x)) == x.
+- **Through qcrypto**: 12/12 checks.
+  - Covered: 3 key sizes × (no padding, PKCS7, ISO 7816, and in-place `in == out`).
+  - Output is byte-identical to `qcrypto-openssl-3.so`, with random sizes and odd chunking (1 B to 70 KB per update).
+- **Crash recovery**: two driver crashes under load; the application saw 0 failed operations.
+  - The new instance reclaims the device sessions the crashed one left behind.
+- **Hostile clients** (scene 6, `tests/`): 86 checks pass, plus 5 fuzzing invariants.
+  - 54 malformed-request checks.
+  - 17 session-abuse checks, including a per-process quota.
+  - 9 I/O-semantics checks.
+  - 2 combine-message attacks.
+  - 3 concurrency checks: 6 processes plus 8 threads in parallel, checked against OpenSSL.
+  - 1 check that kills clients in the middle of a request.
+- **Fuzzing** (`tests/fuzz.c`): **1 000 000 random messages** from 4 parallel processes (seed 20261210):
+  - 0 driver crashes or restarts, 0 hangs, 0 leaked sessions.
+  - All 15 628 OpenSSL oracle checks made during fuzzing were correct.
+  - Most random messages are refused at validation, which is the point. The oracle checks cover the requests that are accepted.
+  - Scene 6 of the demo runs a shorter 100 000-message pass. Log: [`evidence/fuzz-run.log`](evidence/fuzz-run.log).
+- **Use case: OTA update** (scene 7, `tools/vcota.c`):
+  - A 12 MiB update image is authenticated (HMAC-SHA256), decrypted on the device and installed
+    atomically while the driver is killed twice (`SIGSEGV`, `SIGKILL`).
+  - The installed image has the same SHA-256 as the original.
+  - A copy with one flipped byte is rejected and nothing is written.
+  - The decrypt pass computes the HMAC again over the bytes it decrypts, so a file changed after
+    the check is rejected too.
+- **Production start-up** (scene 8): QNX SLM starts the driver from
+  [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml), restarts it after `SIGSEGV` and
+  `SIGKILL` (150/150 round trips correct), and stops it in order with `slmctl`.
+
+**Performance figures are deliberately not published.** The QNX non-commercial development
+licence (s. 4.6(i)) does not allow publishing the results of performance evaluations without
+BlackBerry's written approval. `vctest bench` and `vcdemo bench` are in the repository so that
+you can measure on your own system. Under QEMU TCG any such numbers would describe the
+emulator, not crypto hardware.
+
+## Security model
+
+| | |
+|---|---|
+| **Trust boundary** | Clients are untrusted. Every length, IV size, key size, session id and open mode is checked before the device is touched.<br><br>Requests that are part of a combine message are rejected. Until this was fixed, such a message let a client make the driver read and write past its receive buffer. The regression test is `tests/combo.c`. |
+| **Who may use the device** | `/dev/vcrypto` is `0660` and belongs to the `-U uid:gid` of the driver, so access is granted through group membership. Root clients are always allowed.<br><br>`O_RDONLY` descriptors may only read the status page and `DCMD_VCRYPTO_INFO` (and, for root or the monitor uid, `DCMD_VCRYPTO_CLIENTS`). |
+| **Isolation between clients** | Sessions belong to the descriptor that created them. Another descriptor or process gets `ENOENT` for them, and they are destroyed when the descriptor closes.<br><br>Quotas: 64 sessions per descriptor and 64 per process; the device has 256 in total. |
+| **Driver privileges** | After init, only the `interrupt` ability remains, locked; on x86 only the signal thread keeps port I/O (for the shutdown). The driver drops root with `-U`. `pidin -f anU` shows the uid. |
+| **Key material** | The driver copies a key into the DMA bounce buffer for the duration of one control request and then wipes it. It never stores a key. The receive buffer is wiped after every request, including errors.<br><br>The **plugin** keeps a copy of the key in the application's own process for the lifetime of the qcrypto context. This lets it re-create its session transparently after a driver restart. The copy is compared in constant time and wiped when the context is released.<br><br>`make PLUGIN_NO_KEY_CACHE=1` (after `make clean`) builds a plugin that keeps **no** key copy. After a driver restart the next request then fails with `QCRYPTO_R_EIO`, and the application re-initialises the context with its key.<br><br>**Keys still pass through the guest.** virtio-crypto has no key handles: a session is created by sending the raw key to the device. Keys that never leave an HSM need a backend with key IDs; see Roadmap. |
+| **Device memory safety** | On shutdown the device is reset and bus mastering is turned off before memory is freed (slog2: `bus mastering off`). The device is not trusted either: a completion must return the submitted descriptor and may not claim more bytes than the device may write, or the driver stops using the device.<br><br>After a hard crash (SIGKILL) the device may still hold ring addresses. QEMU completes requests synchronously, but on real hardware this window should be closed with the SMMU (`smmuman`); see Roadmap. |
+| **Device timeout** | If the device does not complete a request within `-t` ms (default 5000), the ring state is unknown and a late DMA could corrupt the next request. The driver therefore exits rather than guess. The supervisor starts a fresh instance that resets the device, and clients reconnect. |
+
+## Optional: a learned abuse guard (vcguard)
+
+The driver is the product; `vcguard` is an optional second line of defence on top of it.
+
+**The safety contract comes first.**
+- The guard can only **tighten** one client's limits through the driver
+  (`DCMD_VCRYPTO_CLIENT_LIMIT`). The driver refuses to loosen a limit, and floors keep every
+  client working.
+- Inference is bounded and branch-free. Bad input is flagged, never passed.
+- A model that does not flag three canary attacks is refused.
+- The model is shipped as a sealed `vcota` update and installed through the device it
+  protects; vcguard checks its CRC, bounds and canaries when loading it. An older model
+  version is refused by the driver.
+- The guard runs as uid 101, not root.
+- After a driver restart, vcguard re-applies the limits at the client's next active window.
+- An optional fail-safe quota (`-F`) takes effect if the guard dies.
+
+If the guard is wrong, the worst case is a limited client. The driver's static quotas hold
+whatever the guard does.
+
+**What it is for.** Quotas stop a client from taking *too much*. They do not stop abuse
+*within* the limits, for example:
+- session churn;
+- four processes that each take 64 sessions until the device is full;
+- probing session ids.
+
+`vcguard` learns what normal use of `/dev/vcrypto` looks like from per-client counters the
+driver exports (`DCMD_VCRYPTO_CLIENTS`).
+
+**Results, in short** (one model, the first of five seeds that passes its own load checks;
+seed 1 was refused by them):
+- On a held-out recording it contains every attack process except 1 of 3 fuzzer processes
+  and 2 of 3 very short vcadv processes, and no normal process.
+- Live on QNX, four hoarders fill the device: without containment a new client fails its
+  known-answer test (2 failed), with vcguard it passes (0 failed). A soak of 24 normal client
+  runs contains nothing.
+- **Honest comparison:** three hand-written rules plus a per-feature z-score, combined,
+  contain nearly as much. vcguard is ahead on priority abuse and one vcadv process, and needs
+  no attack knowledge. It does not reliably catch a client that behaves like a legitimate
+  one, and a legitimate application left out of training gets limited.
+
+Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
+[docs/MODEL_CARD.md](docs/MODEL_CARD.md).
+
+## Real-time behaviour
+
+- **Priorities.** The dispatch thread runs at the priority of the client it serves, because
+  priority inheritance comes with QNX message passing. The interrupt thread runs at
+  `SCHED_FIFO` 63 (`-P`), the highest priority an unprivileged process can use, so no
+  application thread up to 63 can delay the wake-up of a completed request. The thread does very
+  little per interrupt: read the ISR status, unmask, wake the requester.
+- **Serialisation.** There is one request in flight per device: one data queue and one dispatch
+  thread. A high-priority client waits at most for the request that is already on the device;
+  the request size limit (64 KiB, `max key / req` on the status page) bounds that wait.
+  Two exceptions issue several control requests in a row: a monitor's revocation (at most 63
+  session destroys) and the start-up reclaim after a crash.
+- **No busy-waiting.** A requester sleeps until the interrupt thread signals. A 100 ms watchdog
+  re-checks the ring only if an interrupt were lost. The status page counts how each completion
+  was found:
+  ```
+  completions : N at once, N woken by interrupt, N by the lost-interrupt watchdog, N by spin (-s)
+  ```
+  "At once" means QEMU's builtin backend had already completed the request during the kick.
+  In the final demo run ([`evidence/demo-run.log`](evidence/demo-run.log), scenes 1 and 5) every
+  completion was woken by an interrupt or complete at once; 0 were found by the watchdog.
+  `-s N` enables an optional bounded spin for latency-sensitive systems. If no interrupt can be
+  attached, the driver logs it and polls every 1 ms instead.
+- **Bounded failure.** A hung device costs at most `-t` ms. After that the driver exits and is
+  restarted. A client waiting across a crash and restart retries for at most 3 s before it gets
+  an error.
+
+## Installation and driver options
 
 | option | meaning |
 |---|---|
 | `-U uid[:gid]` | run as this user after initialisation; owner of the node |
+| `-G uid` | this uid may also read telemetry and set limits (the guard) |
+| `-F n` | fail-safe session quota while a monitor that used to poll is silent |
+| `-V n` | oldest guard model version accepted (raise-only) |
 | `-m mode` | node permissions (default `0660`) |
 | `-s N` | spin up to N polls for a completion before sleeping (default 0) |
 | `-t ms` | device timeout (default 5000) |
-| `-P prio` | interrupt thread priority (default 21) |
+| `-P prio` | interrupt thread priority (default 63) |
 | `-i n` / `-p path` | n-th virtio-crypto device / path to register |
+| `-M qemu-virt` | virtio-mmio windows of the QEMU `virt` machine (AArch64) |
 
 **System-wide installation:**
 1. Copy `qcrypto-vcrypto.so` next to the other qcrypto plugins.
 2. Add `vcrypto tags=<program names>` *above* the `*` line in `/etc/qcrypto.conf`.
-3. Start the driver at boot. Two ready-made ways replace `scripts/vcrypto-supervise.sh`,
-   which exists for the demo:
-   - **SLM** (QNX's System Launch and Monitor): [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml)
-     starts the driver once `/dev/pci` exists, holds back dependants until `/dev/vcrypto`
-     exists, restarts it after a crash and stops it with `SIGTERM`. Tested on the target
-     (demo scene 8).
+3. Start the driver at boot, with one of:
+   - **SLM**: [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml), tested on the target (scene 8).
    - **mkqnximage**: copy [`config/mkqnximage/opt_vcrypto`](config/mkqnximage/opt_vcrypto) to
-     `<image dir>/local/opt_scripts/` and build with
-     `VCRYPTO_BUILD=<repo>/build/x86_64 mkqnximage ... --vcrypto=yes [--slm=yes]`. The image
-     then contains the driver, the plugin and an `/etc/qcrypto.conf`, and starts the driver at
-     boot. The option script itself is tested; a full image build with it has not been run,
-     because mkqnximage does not run on the Windows-on-ARM development host.
+     `<image dir>/local/opt_scripts/`, then build with
+     `VCRYPTO_BUILD=<repo>/build/x86_64 mkqnximage ... --vcrypto=yes [--slm=yes]`.
 
-`make ARCH=aarch64le` builds every component for AArch64. On QEMU `virt` the driver uses the
-virtio-mmio transport (`devc-vcrypto -M qemu-virt`). Demo scenes 1–7 and the fuzzer pass there; see
-[docs/AARCH64.md](docs/AARCH64.md) and [`evidence/aarch64-run.log`](evidence/aarch64-run.log).
+     The option script is tested. A full image build with it has not been run, because
+     mkqnximage does not run on the Windows-on-ARM development host.
 
 ## Repository layout
 
 | path | what |
 |---|---|
-| `driver/` | `devc-vcrypto`:<br>- `virtio_pci.c`: virtio 1.x transports (modern PCI and virtio-mmio) and split virtqueue<br>- `vcrypto_hw.c`: virtio-crypto protocol, sessions, completion, shutdown<br>- `main.c`: resource manager, request validation, privileges |
+| `driver/` | `devc-vcrypto`:<br>- `virtio_pci.c`: virtio 1.x transports (modern PCI and virtio-mmio) and split virtqueue<br>- `vcrypto_hw.c`: virtio-crypto protocol, sessions, completion, shutdown<br>- `main.c`: resource manager, request validation, privileges, telemetry and limits |
 | `plugin/qcrypto_vcrypto.c` | qcrypto plugin, with reconnect after a driver restart |
 | `include/vcrypto.h` | the devctl ABI between the driver and its clients |
-| `tools/vctest.c` | KAT and OpenSSL cross-check directly against `/dev/vcrypto` (plus a local-only benchmark) |
-| `tools/vcdemo.c` | qcrypto-only application: hw/sw equivalence, in-place, crash loop (plus a local-only benchmark) |
-| `tools/vcota.c` | OTA update use case: seal (encrypt-then-MAC), verify, decrypt on the device, atomic install |
-| `tools/vcguard.c` | learned abuse guard: record, train, eval, run, selftest |
+| `tools/` | `vctest` (KAT, OpenSSL cross-check), `vcdemo` (qcrypto-only application), `vcota` (OTA use case), `vcguard` (learned guard) |
 | `tests/` | adversarial regression tests (`vcadv`, `vccombo`), the message fuzzer (`vcfuzz`) and the abuse generator (`vcabuse`) |
 | `config/` | SLM configuration and the mkqnximage option `--vcrypto` |
-| `scripts/` | build/deploy loop, QEMU launchers, restart supervisor, scripted demo |
-| `docs/SAFETY.md` | failure modes, detection, reaction, evidence |
-| `docs/AI.md`, `docs/MODEL_CARD.md` | vcguard: design, results, limits, safety contract |
-| `docs/DEMO.md` | video script |
-| `docs/DEVPOST.md` | submission text, with a "for judges" evidence table |
+| `scripts/` | build/deploy loop, QEMU launchers, restart supervisor, scripted demo, guard experiments |
+| `codelab/` | [the codelab](codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md), in the Markdown format of the QNX codelabs repository |
+| `docs/` | [SAFETY](docs/SAFETY.md), [AI](docs/AI.md), [MODEL_CARD](docs/MODEL_CARD.md), [AARCH64](docs/AARCH64.md), [DEMO](docs/DEMO.md) (video script), [DEVPOST](docs/DEVPOST.md) (submission text) |
 | `evidence/` | logs of the demo, fuzz, AArch64 and vcguard runs that back the results above |
+| `video/` | the demo video is rendered from the recorded terminal output in `video/rec/` |
 
 ## Limitations
 
-- Developed and tested only under QEMU (TCG), with no physical virtio-crypto hardware. The
-  QEMU builtin backend offers AES-CBC only, so the ECB/CTR/XTS paths are untested against a
-  device.
-- vcguard was trained and evaluated on a small recording of this project's own clients and
-  of attacks written for it, on x86_64 under QEMU. A deployment trains on its own normal traffic.
-  Limits it sets last until the client process exits; a legitimate application missing from
-  the training data can be limited.
-- One request in flight per device. Multiple queues and batching are the obvious next step.
-- INTx only; MSI-X is not used.
-- Cipher service only. Hash, MAC and AEAD (e.g. AES-GCM for TLS) are in the virtio-crypto spec
-  but not implemented.
-- Stale-session reclaim after a crash destroys ids 0–255, which is how QEMU's backend numbers
-  sessions. A backend with sparse 64-bit ids would need the ids to be kept across restarts
-  (e.g. in a shared memory object).
-- AArch64 has been tested only on QEMU `virt` (TCG), over virtio-mmio, with a disk-less test image
-  (the SDP lacks an aarch64 `devb-virtio`); SLM (scene 8) has not been run there. The plugin
-  registers nothing if the driver is not running when a process loads it.
+- **Test platform.**
+  - Tested only under QEMU (TCG), x86_64 and AArch64, with no physical virtio-crypto hardware.
+  - The QEMU builtin backend offers AES-CBC only, so ECB/CTR/XTS are untested against a device.
+  - AArch64 used a disk-less image, so SLM was not run there.
+- **Driver design.**
+  - One request in flight per device, served by a single dispatch thread.
+  - INTx only, no MSI-X.
+  - Cipher service only: no hash, MAC or AEAD.
+  - virtio-mmio windows come from `-M`, not from the device tree.
+  - Stale-session reclaim assumes QEMU's dense session ids.
+  - No `VIRTIO_F_ACCESS_PLATFORM`/SMMU yet.
+  - The devctl commands use the generic `_DCMD_MISC` class.
+- **vcguard.**
+  - Trained and evaluated on a small, self-made recording of this project's own clients and of
+    attacks written for it.
+  - A legitimate application missing from the training data can be limited.
+  - A client that behaves exactly like a legitimate one is not detected.
+  - Its measured blind spots are in [docs/AI.md](docs/AI.md).
 
-## Roadmap: QNX Hypervisor and AArch64
+## Roadmap (not built or tested yet)
 
-1. **virtio-mmio: done** for QEMU `virt` ([docs/AARCH64.md](docs/AARCH64.md)). Next: read the mmio
-   slots and interrupts from the device tree instead of `-M`, and test as a QNX Hypervisor guest.
+1. **QNX Hypervisor guest.** The virtio-mmio transport already works on QEMU `virt`. Next: read
+   the mmio slots and interrupts from the device tree, and test as a QNX Hypervisor guest.
 2. **SMMU.** Use `smmuman` to restrict device DMA to the driver's buffers, and negotiate
    `VIRTIO_F_ACCESS_PLATFORM`.
-3. **Multi-queue and MSI-X.** One data queue per CPU, several requests in flight, a thread pool in the resource manager.
+3. **Multi-queue and MSI-X.** One data queue per CPU, several requests in flight, a thread
+   pool in the resource manager, and an interrupt service thread (`InterruptAttachThread()`).
 4. **AEAD and hash.** AES-GCM and SHA-2 through the same plugin, so TLS and SecOC can use them.
-
 5. **Key handles.** virtio-crypto sessions are created from raw keys, so the guest sees every
-   key it uses. For keys that must stay inside an HSM, the session request needs a key ID
-   instead of key bytes: either a virtio-crypto spec extension or a vendor-specific service in
-   the hypervisor's device model. The devctl ABI already separates session creation from
-   data requests, so only `DCMD_VCRYPTO_SESSION_CREATE` would change.
-
-Items 1–4 would let a guest use the host's crypto hardware through the hypervisor; item 5 is
-what it takes for the guest to also stop seeing the keys.
+   key it uses. Keys that must stay inside an HSM need the session request to carry a key ID.
+   That takes a spec extension or a vendor service in the hypervisor. Only
+   `DCMD_VCRYPTO_SESSION_CREATE` would change.
+6. **A devcrypto backend.** A plugin for QNX's `devcrypto` service that forwards to
+   `/dev/vcrypto`, so applications that use `/dev/crypto` can use the device too.
 
 ## Licence
 

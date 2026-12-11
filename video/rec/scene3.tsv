@@ -1,19 +1,19 @@
-1796935091.642540	
-1796935091.643415	[1;36m=== 3. qcrypto apps, routed to the device or to software by qcrypto.conf tags ===[0m
-1796935095.145363	# qcrypto configuration for the demo (QCRYPTO_CONF=/tmp/vc/qcrypto.conf).
-1796935095.145797	# Requests tagged "hw" go to the virtio-crypto device; everything else to OpenSSL.
-1796935095.145905	vcrypto    tags=hw
-1796935095.145982	openssl-3  tags=*
-1796935095.146221	tag "hw" -> plugin vcrypto, tag "sw" -> plugin openssl-3
-1796935095.146554	[PASS] aes-128-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-1796935095.147110	[PASS] aes-128-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-1796935095.147745	[PASS] aes-128-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-1796935095.148209	[PASS] aes-128-cbc in place, chunk=21555  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
-1796935095.148753	[PASS] aes-192-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-1796935095.149121	[PASS] aes-192-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-1796935095.149429	[PASS] aes-192-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-1796935095.149744	[PASS] aes-192-cbc in place, chunk=31333  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
-1796935095.150046	[PASS] aes-256-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-1796935095.150359	[PASS] aes-256-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-1796935095.150907	[PASS] aes-256-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-1796935095.151459	[PASS] aes-256-cbc in place, chunk=12252  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+1797006926.650482	
+1797006926.651131	[1;36m=== 3. qcrypto apps, routed to the device or to software by qcrypto.conf tags ===[0m
+1797006929.088648	# qcrypto configuration for the demo (QCRYPTO_CONF=/tmp/vc/qcrypto.conf).
+1797006929.089045	# Requests tagged "hw" go to the virtio-crypto device; everything else to OpenSSL.
+1797006929.089149	vcrypto    tags=hw
+1797006929.089234	openssl-3  tags=*
+1797006929.089444	tag "hw" -> plugin vcrypto, tag "sw" -> plugin openssl-3
+1797006929.089770	[PASS] aes-128-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+1797006929.090093	[PASS] aes-128-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+1797006929.090417	[PASS] aes-128-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+1797006929.095733	[PASS] aes-128-cbc in place, chunk=9255   hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+1797006929.096104	[PASS] aes-192-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+1797006929.096430	[PASS] aes-192-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+1797006929.096754	[PASS] aes-192-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+1797006929.097088	[PASS] aes-192-cbc in place, chunk=6783   hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+1797006929.097424	[PASS] aes-256-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+1797006929.097746	[PASS] aes-256-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+1797006929.098068	[PASS] aes-256-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
+1797006929.098427	[PASS] aes-256-cbc in place, chunk=12993  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext

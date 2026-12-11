@@ -1,8 +1,8 @@
-clients        : 32 tracked, 0 limited by a monitor, 1 untracked opens
-vcabuse hoard: pid 76939314 holds 0 session(s), then refused
-vcabuse hoard: pid 76939311 holds 4 session(s), then refused
-vcabuse hoard: pid 76939318 holds 0 session(s), then refused
-vcabuse hoard: pid 76939319 holds 0 session(s), then refused
+clients        : 32 tracked, 0 limited by a monitor, 0 under a learned quota, 1 untracked opens
+vcabuse hoard: pid 134361137 holds 4 session(s), then refused
+vcabuse hoard: pid 134361139 holds 0 session(s), then refused
+vcabuse hoard: pid 134361140 holds 0 session(s), then refused
+vcabuse hoard: pid 134361141 holds 0 session(s), then refused
 vcabuse hoard: done, 16 request(s) refused by a quota or rate limit
 sessions open  : 32
-clients        : 32 tracked, 0 limited by a monitor, 18 untracked opens
+clients        : 32 tracked, 0 limited by a monitor, 0 under a learned quota, 18 untracked opens

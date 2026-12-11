@@ -1,0 +1,38 @@
+500 round trips, 0 failed
+120 round trips, 0 failed
+10 round trips, 0 failed
+60 round trips, 0 failed
+500 round trips, 0 failed
+120 round trips, 0 failed
+10 round trips, 0 failed
+60 round trips, 0 failed
+500 round trips, 0 failed
+120 round trips, 0 failed
+10 round trips, 0 failed
+60 round trips, 0 failed
+500 round trips, 0 failed
+120 round trips, 0 failed
+10 round trips, 0 failed
+60 round trips, 0 failed
+500 round trips, 0 failed
+120 round trips, 0 failed
+10 round trips, 0 failed
+60 round trips, 0 failed
+500 round trips, 0 failed
+120 round trips, 0 failed
+10 round trips, 0 failed
+60 round trips, 0 failed
+--- status page
+clients        : 32 tracked, 0 limited by a monitor, 0 under a learned quota, 0 untracked opens
+monitor        : polling, model version >= 1
+--- vcguard: processes contained (each one a false positive)
+0
+--- anomalous windows (evidence +1 each; containment needs 2 net)
+2
+vcguard: learned quota for vcdemo: 5 sessions per process (twice the most it held in normal use, +4 at least)
+vcguard: learned quota for vctest: 6 sessions per process (twice the most it held in normal use, +4 at least)
+vcguard: learned quota for vcota: 5 sessions per process (twice the most it held in normal use, +4 at least)
+vcguard: default quota for ?: 16 sessions per process (a program the model never saw)
+vcguard: ANOMALY pid 132362265 (vcdemo) score 1.2 x threshold  evidence 1.0
+vcguard: ANOMALY pid 132550681 (vcdemo) score 3.6 x threshold  evidence 1.0
+vcguard: default quota for grep: 16 sessions per process (a program the model never saw)

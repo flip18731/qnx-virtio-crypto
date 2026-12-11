@@ -2,13 +2,13 @@
 
 | | |
 |---|---|
-| Model | Ensemble of an autoencoder (16-8-3-8-16, tanh, 339 parameters) and a Mahalanobis distance, both one-class |
+| Model | Ensemble of an autoencoder (20-8-3-8-20, tanh, 407 parameters) over 16 window features plus 4 temporal-memory features (EWMA, α = 0.2) and a Mahalanobis distance, both one-class |
 | Task | Flag 500 ms windows of a client's use of `/dev/vcrypto` that do not look like normal use |
 | Output | One score per client and window: the larger of (autoencoder error / its threshold) and (Mahalanobis distance / its threshold). Above 1 = anomalous. A counterfactual explanation: the fewest features that, at their usual value, make the window normal |
 | Acts by | Evidence counter (+1 / −0.5) per client; at 2 and 6, tighten-only limits enforced by the driver |
 | Code | [`tools/vcguard.c`](../tools/vcguard.c) (record, train, eval, run, selftest, info) |
 | Runs on | QNX OS 8.0, x86_64; built for AArch64 and part of the AArch64 image, but every vcguard result here is from x86_64 under QEMU |
-| Version | Model format `VCGUARD2`, model version 1 |
+| Version | Model format `VCGUARD3`, model version 1 |
 
 ## Intended use
 
@@ -28,7 +28,7 @@ for the driver's validation and quotas, or for any decision that loosens a limit
   `vcguard record`. These are vcdemo (loop and check), vctest (known answers and cross-check),
   vcota installs (normal and with a slow flash), clients running alone and
   concurrently, clients at priority 25, 30 and 40, slow clients (one round trip a second),
-  and the status page being read (cat, grep, head). About 760 windows.
+  and the status page being read (cat, grep, head). 838 windows.
 - No abusive traffic is used for training or for choosing thresholds.
 - 80 % of the processes train, 20 % calibrate. The split is by process, and the seed
   chooses it.
@@ -40,26 +40,26 @@ for the driver's validation and quotas, or for any decision that loosens a limit
 A separate recording of the normal clients plus abusive and test clients. Full tables are in
 [`AI.md`](AI.md#results) and [`evidence/vcguard/`](../evidence/vcguard/).
 
-- Normal processes contained: 0 of 10, for each of 5 seeds.
-- Abusive processes contained: all of ab-churn, ab-squat, ab-scan, ab-fds and
-  ab-hoard (8 processes), 3 of 3 vcfuzz and 3 of 5 vcadv, for each of 5 seeds.
-- Not contained with seed 1: ab-prio (high priority at normal volume; see limitations).
-  Seeds 2, 3 and 5 contain it.
-- Baselines, each under the same per-process evidence rule: the Mahalanobis distance
-  alone misses ab-churn. Three hand-written rules (written knowing the attacks) miss
-  ab-fds and every vcadv process; max-|z| misses churn and hoarding; rules OR max-|z|
-  combined contain 1 of 5 vcadv.
-- Attacks written after the model was frozen: slowscan and leak contained, pulse not
-  (38 % of its windows flagged, the evidence decays between bursts; the rules catch it).
-  A process-rotating churn (forkchurn): 12 of 15 processes contained, max-|z| and the
-  Mahalanobis part alone 0 of 15. Rules OR max-|z| contain pulse, leak and forkchurn, but
-  not slowscan: three of six each, not the same three.
-  **Not detected:** cipherchurn, which does what the legitimate `vctest cross` does, and
-  mimic, which stays inside normal use.
+- Model: seed 2, the first of seeds 1–5 that passes its own load checks on this recording.
+  Seed 1 was refused (a canary was not flagged) and seed 4 fails the input self-test; both
+  because the calibration split put unusual normal processes on one side. See AI.md.
+- Normal processes contained: 0 of 14 (vcdemo, vctest, vcota, short-lived readers), for each
+  accepted seed.
+- Abusive processes contained: ab-churn, ab-squat, ab-scan, ab-fds, ab-hoard (4 processes),
+  ab-prio, 2 of 3 vcfuzz and 1 of 3 vcadv (the other two vcadv processes last one or two
+  windows).
+- Baselines, each under the same per-process evidence rule: three hand-written rules
+  (written knowing the attacks) miss ab-fds, ab-prio and every vcadv process; max-|z| misses
+  ab-prio and every vcadv process; rules OR max-|z| combined miss ab-prio and vcadv.
+- Attacks written after the model was frozen: pulse, slowscan, leak contained; forkchurn
+  14 of 15 processes. The combination of rules and max-|z| contains these four as well.
+  mimic and cipherchurn are contained by the autoencoder with seeds 2 and 3 only, and seed 3
+  also contains a legitimate idle client: **not reliable**.
 - One normal application left out of training: vcota is not flagged, **vctest is
-  contained** (2 of 2 processes).
+  contained**.
+- Without the QNX priority features ab-prio is no longer contained.
 - Live: a new client during hoarding fails without containment (2 KAT failures) and
-  succeeds with it (0).
+  succeeds with it (0). A false-positive soak with 24 normal client runs contains nothing.
 
 ## Limitations and risks
 
@@ -78,17 +78,16 @@ A separate recording of the normal clients plus abusive and test clients. Full t
   slow clients, contained `grep` reading the status page and a legitimate client sending
   one request a second. Both classes are now in the normal recording; the next gap will
   look the same.
-- **Behaving like a legitimate application evades it** (cipherchurn), and so does
+- **Behaving like a legitimate application is not reliably detected** (cipherchurn, mimic: caught
+  only with some seeds), and so does
   renaming the binary for every process (per-program evidence is by name). Such a
   client is bounded only by the driver's static session quota (64 per process).
-- **Priority abuse at normal volume is invisible** to these features, by design (see
-  [`AI.md`](AI.md#what-the-numbers-say-honestly)).
-- **Mimicry works.** ab-mimic and ab-cipherchurn stay inside normal use and are not
-  detected; the hard limits still apply to them.
+- **Thresholds depend on the calibration split.** With this little data one seed in five
+  was refused and one failed the self-test. The load checks keep such a model from being
+  used; they do not make the accepted ones equally good.
 - **The two parts.** On the held-out recording the Mahalanobis part alone contains the same
-  processes as the ensemble. On the process-rotating attack the autoencoder carries the
-  detection (see [`seeds2.log`](../evidence/vcguard/seeds2.log) for how stable that is
-  across seeds).
+  processes as the ensemble; the autoencoder adds the unreliable mimic and cipherchurn
+  catches (see [`seeds2.log`](../evidence/vcguard/seeds2.log)).
 
 ## Safety properties (checked by `vcguard selftest` and the loader)
 

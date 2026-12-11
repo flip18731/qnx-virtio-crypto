@@ -1,171 +1,223 @@
 # Devpost submission text
 
-Copy the sections below into the Devpost form. Category: **Low-level Software**.
-Bonus prize to tick: **Best use of QNX-specific Technologies**.
-Do not add performance figures: the QNX non-commercial licence (s. 4.6(i)) does not allow
-publishing them without BlackBerry's written approval.
+The sections between the two lines are the text for the Devpost form. Notes for filling in the
+form are at the end of this file.
 
 ---
 
 ## Tagline (one line)
 
-The missing QNX 8.0 driver for virtio-crypto: hardware crypto for virtual machines that keeps
-working while the driver itself is crashed and restarted.
+A virtio-crypto driver for QNX OS 8.0: virtual machines use the host's crypto engine through the
+standard device, and keep working while the driver itself is crashed and restarted. Tested in QEMU.
+
+## The problem
+
+Cars now run several operating systems as virtual machines on one chip. The crypto engine
+belongs to the host, but the guests need it too: for signed and encrypted updates, for secure
+messages, for TLS. The standard way to pass a crypto engine into a VM is the virtio-crypto
+device (OASIS virtio specification). I found no public driver for it on QNX OS 8.0
+(checked 10 Dec 2026). And a crypto driver is a risk of its own: in a monolithic kernel, a
+crashing driver takes the whole system down.
+
+## What I built
+
+- **`devc-vcrypto`**, a QNX 8.0 driver for virtio-crypto, on x86_64 (PCI) and AArch64
+  (virtio-mmio). It runs as an ordinary user-space process and publishes `/dev/vcrypto`.
+- **`qcrypto-vcrypto.so`**, a plugin for QNX's own crypto library, qcrypto. Unchanged
+  applications get AES from the device; one line in `qcrypto.conf` decides which programs use
+  it.
+- **Crash recovery.** The driver can be killed in the middle of a request. QNX SLM (or a small
+  supervisor) restarts it, the new instance cleans up the device, and the plugin reconnects.
+  In every crash scene of the demo the application saw no failed operation.
+- **A real use case, `vcota`.** An OTA update image is authenticated (HMAC-SHA256), decrypted
+  on the device and installed atomically, while the driver is killed twice. The installed image
+  is bit-exact. A tampered image is rejected before anything is decrypted.
+- **Untrusted clients.** Every client request is validated: 86 hostile-client checks and 1,000,000
+  fuzzed messages with 0 crashes, 0 hangs and 0 leaked device sessions.
+- **Optional: a learned guard that can only take privileges away** (`vcguard`, see below).
+
+**Tested, and not tested.** Everything runs on QNX OS 8.0 in QEMU (x86_64 and AArch64), against
+QEMU's virtio-crypto device. It is a working building block, not a production automotive
+service: no physical hardware, no hypervisor such as the QNX Hypervisor, AES-CBC only (the QEMU
+backend's algorithm; no AES-GCM yet), no SMMU confinement of device DMA after a hard crash. No
+performance figures are published (QNX non-commercial licence).
 
 ## For judges: where to find the evidence
 
+Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers refer to
+[`scripts/demo.sh`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/scripts/demo.sh); the full output of one run of all scenes is in
+[evidence/demo-run.log](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/demo-run.log). Code tour with file and function names:
+[README](https://github.com/flip18731/qnx-virtio-crypto#code-tour).
+
 | What you want to check | Where | Time needed |
 |---|---|---|
-| It runs on QNX 8.0 and finds the device | Video 0:15; `evidence/demo-run.log` scene 1 | 1 min |
-| Correct crypto | NIST SP 800-38A vectors and 75 random requests == OpenSSL: `evidence/demo-run.log` scene 2 | 1 min |
+| It runs on QNX 8.0 and finds the device | Video chapter 01; scene 1 | 1 min |
+| Correct crypto | NIST SP 800-38A vectors and 75 random requests == OpenSSL: scene 2 | 1 min |
 | Unchanged apps use it through qcrypto | 12/12 hw == sw checks, one line in `qcrypto.conf`: scene 3 | 1 min |
-| Survives driver crashes | `SIGSEGV` and `SIGKILL` during load, 200/200 correct: scene 4; OTA install across two crashes, same SHA-256: scene 7 | 2 min |
-| Hostile clients cannot break it | 86 adversarial checks plus 1 000 000 fuzzed messages: scene 6, `evidence/fuzz-run.log` | 2 min |
-| Runs on AArch64 too | Same source on QNX 8.0 aarch64le (QEMU `virt`) over a new virtio-mmio transport; scenes 1–7 and 1 000 000 fuzzed messages pass: `evidence/aarch64-run.log`, `docs/AARCH64.md` | 2 min |
-| Abuse within the limits is contained | `vcguard`, a learned one-class guard that can only tighten limits: all churn/scan/hoarding processes contained, no normal one, over 5 seeds; 3 of 6 attacks written after the model was frozen contained; compared honestly with rules and max-|z| combined; live, a new client fails during hoarding without the guard (2 failed) and works with it (0 failed). Baselines, ablation and honest limits: `docs/AI.md`, `docs/MODEL_CARD.md`, `evidence/vcguard/` | 5 min |
-| Failure behaviour is designed, not accidental | `docs/SAFETY.md`: 40 failure modes with detection, reaction and the test that shows each | 5 min |
-| Production start-up | QNX SLM starts, monitors and restarts it: `config/slm-vcrypto.xml`, scene 8; mkqnximage option `--vcrypto=yes`: `config/mkqnximage/` | 3 min |
-| Code quality | ~5 800 lines of C (driver, plugin, tools, tests), `-Wall -Wextra -Wshadow` clean, Apache-2.0 | – |
-| Build it yourself | README "Build and run": `scripts/dev.sh build`, `deploy`, `scripts/demo.sh` | 15 min |
+| Survives driver crashes | `SIGSEGV` and `SIGKILL` under load, 200/200 correct: scene 4; OTA install across two crashes, same SHA-256: scene 7 | 2 min |
+| Real-time behaviour | Completions woken by interrupt (counters on the status page); priority inheritance measured: a client at priority 30 is served by a driver thread at 30, one at 7 at 7: scene 5 | 1 min |
+| Hostile clients cannot break it | 86 adversarial checks; 1 000 000 fuzzed messages: scene 6, [`evidence/fuzz-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/fuzz-run.log) | 2 min |
+| Production start-up | QNX SLM starts, monitors and restarts it: [`config/slm-vcrypto.xml`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/config/slm-vcrypto.xml), scene 8; mkqnximage option `--vcrypto=yes` (option script tested; a full image build with it was not run) | 3 min |
+| Runs on AArch64 too | [`evidence/aarch64-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/aarch64-run.log), [`docs/AARCH64.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AARCH64.md) | 2 min |
+| Failure behaviour is designed | [`docs/SAFETY.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/SAFETY.md): 47 failure modes with detection and reaction; 35 covered by an automated test or a logged run, the rest by review (named in the table) | 5 min |
+| The optional learned guard | Abuse inside the quotas contained, no normal process limited; a new client during hoarding: 2 failed tests without the guard, 0 with it: [`docs/AI.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AI.md), [`evidence/vcguard/`](https://github.com/flip18731/qnx-virtio-crypto/tree/main/evidence/vcguard) | 5 min |
+| Code | About 6 100 lines of C, `-Wall -Wextra -Wshadow` without warnings ([`evidence/build.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/build.log)), Apache-2.0 | 10 min |
+| Build it yourself | README "Quick start": `scripts/dev.sh build`, `deploy`, `scripts/demo.sh` | 15 min |
+| Learn it step by step | [Codelab](https://github.com/flip18731/qnx-virtio-crypto/blob/main/codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md): from an empty folder to the driver running, then through libpci, DMA, virtqueue, interrupt thread, resource manager, least privilege and a deliberate crash; every output is from a real run | 90 min |
 
-## Inspiration
+## Why QNX makes this possible
 
-Cars and machines are moving from dozens of control units to a few powerful chips that run
-several operating systems side by side in virtual machines. Those guests still need crypto
-for secure boot, OTA updates and secure communication, and the host usually has a crypto
-engine. The standard way to pass that engine into a VM is **virtio-crypto**, a device in the
-OASIS virtio specification that Linux has supported for years. I found no public
-virtio-crypto driver for QNX (checked 10 Dec 2026). QNX 8.0 ships a crypto framework,
-qcrypto, but nothing connects it to that device. "Write the driver nobody has written
-yet" described the gap exactly.
+1. **A driver is an ordinary process.** When it crashes, QNX reclaims its memory, pci-server
+   releases its device, and SLM starts a fresh one. Applications see one reconnect, not a
+   system reset.
+2. **Message passing is the only link.** Applications and driver share no memory. The driver's
+   thread runs at the priority of the client it serves (priority inheritance; measured in
+   scene 5).
+3. **Resource managers know when a client dies.** Device sessions live in the client's
+   open-file control block; when the client dies, the driver frees them.
+4. **Least privilege for drivers.** After start-up the driver keeps one process ability
+   (`procmgr_ability`: interrupts) and locks everything else away, including port I/O; the thread
+   that parses client messages has no I/O privilege. Started with `-U uid:gid` as in the demo and
+   the SLM configuration, it also stops being root.
+5. **One crypto API.** Applications keep using qcrypto; `qcrypto.conf` routes each program to
+   the device or to software, without code changes.
 
-## What it does
+## Category fit
 
-- **`devc-vcrypto`** is a user-space QNX resource manager that owns the virtio-crypto PCI
-  device. It handles virtqueues, DMA memory and interrupts, and publishes `/dev/vcrypto`.
-- **`qcrypto-vcrypto.so`** is a plugin for QNX's qcrypto library. Existing applications get
-  AES from the device without code changes. One line in `qcrypto.conf` decides which programs
-  use the device and which stay on OpenSSL.
-- **Crash-proof by design.** Kill the driver in the middle of an encryption and the
-  supervisor (or QNX SLM) restarts it. The new instance reclaims the old device sessions, the
-  plugin reconnects transparently, and the application sees correct output.
-- **Untrusted clients.** Every request is validated, sessions are bound to the descriptor that
-  created them, quotas stop one process from starving the others, the driver drops root and
-  keeps only two abilities.
-- **A learned guard that can only take privileges away.** `vcguard` learns normal use of
-  the crypto service from per-client counters the driver exports, and when one client stops
-  looking normal it asks the driver to tighten that client's limits. The driver never loosens
-  a limit, so the AI can make the system stricter for one client, never weaker.
-- **A real use case.** `vcota` authenticates an OTA update image (HMAC-SHA256), decrypts it on
-  the device, installs it atomically, and rejects a tampered image without writing anything (also one changed after the HMAC check),
-  even with the driver killed twice during the install.
+- **Low-level Software: a device driver.** QNX OS 8.0's Driver Development Kits cover character
+  I/O and UART, I2C, SPI, HID, touch, network, CAN and Screen. There is no DDK class for virtio
+  or crypto devices, so the driver is built on the documented driver building blocks of
+  QNX SDP 8.0: `libpci`/`pci-server`, the resource-manager framework, and the kernel's
+  interrupt (`InterruptAttachEvent`, `InterruptWait`) and physical-memory APIs
+  (`mmap(MAP_PHYS)`, `mem_offset64`).
+- **Why not a devcrypto plugin?** QNX 8.0 also has `devcrypto` (`/dev/crypto`) with a plugin
+  API for hardware backends. I chose a separate resource manager plus a qcrypto plugin: the
+  driver runs in its own process with its own abilities, so a device fault restarts only the
+  driver; qcrypto is the API QNX applications already use, with per-program routing; and the
+  driver keeps per-client state (sessions, limits, telemetry). A devcrypto backend that
+  forwards to `/dev/vcrypto` is on the roadmap, not built.
+- **Best use of QNX-specific technologies:** message passing with priority inheritance, a
+  resource manager with a custom OCB, microkernel fault isolation, `procmgr_ability`, a
+  `SCHED_FIFO` interrupt thread, System Launch and Monitor, a `mkqnximage` option, qcrypto
+  routing, `slog2`.
+
+## Why it matters
+
+- **Consolidated vehicle computers.** QNX guests need crypto for OTA updates (UN R156 asks for
+  a secure update process), for message authentication such as SecOC and for TLS. A standard
+  virtio device lets them use the host's engine without hypervisor-specific code. Today the
+  driver offers AES-CBC; SecOC and TLS need AES-GCM and MACs, which are next on the roadmap.
+- **Crash isolation.** A fault in the crypto driver costs one process restart, not an ECU
+  reset. The demo shows this under load.
+- **Development and CI.** Teams running QNX in QEMU/KVM get the same crypto path as on the
+  target.
+- **Reusable engineering evidence.** The failure-mode table is the kind of material an
+  ISO/SAE 21434 cybersecurity process starts from. It is not a certified safety case.
 
 ## How I built it
 
-- QNX SDP 8.0, `qcc`, QEMU with its built-in virtio-crypto backend, on a Windows-on-ARM laptop.
-- Driver: `libpci` for discovery and BAR mapping, virtio 1.x modern PCI transport, split
-  virtqueues, `mmap(MAP_PHYS)` + `mem_offset64()` for DMA, `InterruptAttachEvent` with a
-  dedicated `SCHED_FIFO` thread, `resmgr`/`iofunc` with a custom OCB for per-client sessions,
-  `devctlv()`/`MsgReplyv()` for scatter/gather requests (one copy into the DMA bounce buffer), `procmgr_ability` to drop privileges,
-  `slog2` for logging.
-- Plugin: the qcrypto plugin API (`register_algorithm`, cipher ops), with streaming,
-  in-place operation and padding handled by libqcrypto.
-- Tests: known-answer tests, cross-checks against OpenSSL, an adversarial suite of 86
-  checks, a message fuzzer with an OpenSSL oracle, and a scripted 9-scene demo whose full
-  output is committed as evidence.
-- Deployment: an SLM configuration and a mkqnximage option that put the driver into a QNX
-  image and start it at boot.
+QNX SDP 8.0 and `qcc`, QEMU with its built-in virtio-crypto backend.
 
-## How AI is used
+- **Driver:**
+  - [`driver/virtio_pci.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/virtio_pci.c): `virtio_pci_find` with libpci and the virtio capability walk;
+    `virtio_mmio_find` for AArch64; `dma_alloc` with `mmap(MAP_PHYS)` + `mem_offset64`; split
+    virtqueues.
+  - [`driver/vcrypto_hw.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/vcrypto_hw.c): `irq_thread` with `InterruptAttachEvent`/`InterruptWait` at
+    `SCHED_FIFO`; `submit_and_wait`; `vcrypto_hw_reclaim` after a crash.
+  - [`driver/main.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/main.c): the resource manager with a custom OCB; `devctl_checked` and
+    `devctl_handler` validate every request and answer with `MsgReplyv`; `drop_privileges`
+    uses `procmgr_ability`.
+- **Plugin** ([`plugin/qcrypto_vcrypto.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/plugin/qcrypto_vcrypto.c)): the qcrypto plugin API (`plugin_init`,
+  `register_algorithm`, cipher ops). One `devctlv()` per request in `dev_cipher`, and
+  `reconnect` after a driver restart.
+- **Tests:** known-answer tests and cross-checks against OpenSSL; 86 adversarial checks
+  ([`tests/adv.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tests/adv.c), [`tests/combo.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tests/combo.c)); a message fuzzer with an OpenSSL oracle
+  ([`tests/fuzz.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tests/fuzz.c)); a scripted 9-scene demo whose full output is committed.
+- **Deployment:** an SLM configuration and a mkqnximage option.
 
-- **What:** `vcguard`, a one-class anomaly detector: an ensemble of a 339-parameter
-  autoencoder and a Mahalanobis distance over 16 per-client features. Three of them come from
-  QNX message passing: the priority each request arrived at, and how many client threads sent.
-  The ablation shows honestly that these three do not decide any result yet.
-- **Where it runs:** trained and run *on the QNX target*, in plain C (Adam, no framework, no
-  Python), deterministic per seed. Training uses only normal traffic. Thresholds come from
-  processes the model never trained on.
-- **What it may do:** only tighten one client's limits through the driver (1 session and
-  50 requests/s, then 5 requests/s and a lower priority for its threads). Floors keep every
-  client working; limits end when the process exits. It runs as an unprivileged user.
-- **Why you can trust it on a safety-relevant system:** bounded, branch-free inference;
-  bad input flagged, never passed (`vcguard selftest`); the model is sealed and installed
-  through the project's own OTA path and the virtio-crypto device; a model that does not flag
-  three canary attacks is refused; rollback is refused; the guard runs as uid 101 with two
-  process abilities (read process names, change thread priorities, which it only ever
-  lowers); limits are restored after a driver restart; optional fail-safe quota in the
-  driver if the guard dies.
-- **What it does not do, honestly:** it is not uniformly better than hand-written rules and
-  max-|z| combined (it adds a slow scan and 2 vcadv processes, the combination adds one
-  burst attack). The Mahalanobis part alone misses churn and forkchurn, the autoencoder
-  catches them; we act on the ensemble. A client that behaves
-  exactly like a legitimate application (one session per cipher request, like
-  `vctest cross`), or abuses its priority at normal volume, is not detected. A legitimate application left out of training
-  gets limited (so every ECU application belongs in the normal recording). The data are
-  small and self-made.
-- **Beyond rules and outlier tests:** churn is unusual only in the *combination* of
-  features (many creates, no cipher work), so a per-feature outlier test misses it. Three
-  hand-written rules, written knowing the attacks, miss descriptor abuse, a slow id scan,
-  a session leak and every vcadv process. The one-class model, which knows no attack,
-  contains these, and with evidence per program also a client that forks a new process
-  for every burst. Every baseline, and rules OR max-|z| combined, is scored under the
-  same evidence rule.
-- **Explainable:** every alert names the features that did not fit and what would have had
-  to be different (`why: normal at ciphers 0.2x usual (now 0.0x)` for a client that creates sessions but does no cipher work).
+## The optional learned guard (How AI is used)
 
-AI tools were also used during development (code review and writing assistance). All code
-was built and every result was run on QNX.
+Quotas stop a client from taking too much, but not abuse within the quotas, such as four
+processes that together hold every device session. `vcguard` learns normal use of
+`/dev/vcrypto` from per-client counters the driver exports, and asks the driver to tighten
+the limits of one client that stops looking normal. **The driver never loosens a limit**, and
+floors keep every client working; so a wrong or compromised model can make the service stricter
+for one client, never weaker. The model is trained on the QNX target in plain C, sealed with
+`vcota`, installed through the device it protects, and refused if it misses three canary
+attacks or is older than the installed one. Live on QNX, with four processes hoarding the device, a new client fails its known-answer test without the guard (2 failed) and passes with it (0 failed). No normal process was limited, except in the test that deliberately leaves a legitimate application out of training.
+
+It is not better than simple rules across the board, and a client that behaves like a
+legitimate application is not detected. All numbers, baselines and blind spots:
+[`docs/AI.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AI.md).
+
+AI tools were also used during development (code review and writing assistance). All code was
+built and every result was run on QNX.
 
 ## Challenges
 
-- **The guard first punished a victim.** In the first live test the hoarders filled the
-  device; the normal client's next request was refused, the refusal looked like abuse, and
-  the guard limited the victim (42/300 round trips failed). The driver now tells "your quota"
-  apart from "device full", and the victim is no longer a suspect: 300/300 in `guard.sh live`. In the full demo run it still
-  lost 17 round trips in the second before containment, because it held no session yet
-  (`docs/AI.md` explains the race).
-- **The guard fed itself.** Requests refused by the guard's own rate limit counted as new
-  evidence and pushed a contained client to the next level. Consequences of a limit are now
-  counted apart (`throttled`) and are not evidence. Jury reviews and new tests found more: a limited
-  process escaping through a fresh slot, a null model passing the checks, id probing
-  hidden as "throttled" after a revocation, and limits not restored after a driver restart
-  because the guard kept a descriptor to the dead driver instance. All fixed and tested.
-
-- **A combine-message bug.** QNX can pack several I/O messages into one. A crafted message
-  made the driver read and write past its receive buffer. The adversarial tests found it;
-  the driver now rejects such requests, and `tests/combo.c` keeps it fixed.
+- **A combine-message bug.** QNX can pack several I/O messages into one. A crafted message made
+  the driver read and write past its receive buffer. The adversarial tests found it; the
+  driver now rejects such requests, and [`tests/combo.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tests/combo.c) keeps it fixed.
+- **A lost interrupt that never came back.** I replaced polling with interrupt-driven
+  completions and made the driver count how each completion is found. Under load the count
+  showed it: after one request completed between reading the ISR register and unmasking the
+  interrupt, the line stayed high and every later completion was found by the 100 ms watchdog.
+  The interrupt thread now reads the register again after unmasking, and the status page in
+  the final runs shows 0 completions found by the watchdog.
+- **Bus mastering stayed on.** The orderly shutdown is supposed to turn off the device's bus
+  mastering. A review of the privilege model made me log the result, and the log showed it had
+  never worked when the driver runs in the background: `procmgr_daemon()` had closed libpci's
+  connection to pci-server. The device reset still stopped its DMA, but the claim in my docs was
+  wrong until the fix (`PROCMGR_DAEMON_NOCLOSE`); now slog2 shows `bus mastering off`.
 - **Crashes leave state in the device.** After `SIGKILL` no clean-up code runs, so device
   sessions leak. The new instance now reclaims them at start-up.
 - **Recovery without losing data.** The plugin must retry a request after a restart without
   corrupting the CBC chain. It works because a failed request changes neither the IV nor the
   output buffer.
+- **The guard first punished a victim.** In its first live test the guard limited a normal
+  client that hoarders had starved. The driver now tells "your quota" apart from "device
+  full".
 
 ## Accomplishments
 
-- A complete path from an unchanged qcrypto application to a virtual crypto device on QNX 8.0.
-- Zero failed operations across driver crashes, shown live.
+- A complete path from an unchanged qcrypto application to a virtual crypto device on QNX 8.0,
+  on two architectures.
+- No failed application operation across driver crashes, shown live.
 - 1 000 000 fuzzed messages without a crash, hang, leak or wrong result.
-- A written failure-mode analysis in which every row points to a test.
-- An AI component that is evaluated against baselines, over seeds, with an ablation, and
-  that is allowed to fail: whatever it does, the driver's static limits still hold.
+- A written failure-mode analysis that says for each row whether a test or a review covers it.
 
 ## What I learned
 
-How QNX's microkernel design changes driver work: a driver is just a process, so a crash is
-an event you can design for and test, not a system failure. Message passing gives clean
-trust boundaries and priority inheritance for free.
+How QNX's microkernel design changes driver work: a driver is just a process, so a crash is an
+event you can design for and test, not a system failure. Message passing gives clean trust
+boundaries, and priority inheritance comes with it.
 
 ## What's next
 
-1. Read virtio-mmio slots from the device tree and test as a QNX Hypervisor guest (the transport itself is done).
-2. SMMU (`smmuman`) to confine device DMA on real hardware.
-3. Multiple queues and MSI-X.
-4. AES-GCM and SHA-2, so TLS can use the device.
-5. Key handles: virtio-crypto sends raw keys to the device today. Keys that never leave an
-   HSM need a spec extension or a vendor service; the devctl ABI already separates session
-   creation from data requests to make that change local.
+1. Test as a QNX Hypervisor guest, with virtio-mmio slots read from the device tree (the
+   transport itself is done). Untested today.
+2. AES-GCM and SHA-2/HMAC, so TLS and SecOC can use the device.
+3. SMMU (`smmuman`) to confine device DMA on real hardware.
+4. A devcrypto backend, MSI-X, multiple queues.
+5. Key handles: virtio-crypto sends raw keys to the device today. Keys that never leave an HSM
+   need a spec extension or a vendor service.
 
 ## Built with
 
-C, QNX SDP 8.0, QNX OS 8.0, qcrypto, on-device machine learning (autoencoder, Mahalanobis), libpci, resource manager framework, SLM, mkqnximage,
-QEMU, virtio-crypto, OpenSSL (test oracle only).
+C, QNX SDP 8.0, QNX OS 8.0, qcrypto, libpci, resource manager framework, SLM, mkqnximage,
+on-device machine learning (autoencoder, Mahalanobis), QEMU, virtio-crypto, OpenSSL (test
+oracle only).
+
+---
+
+## Notes for the submission form (not part of the text)
+
+- Category: **Low-level Software**.
+- Bonus prizes: the project can win one bonus prize. Enter the codelab URL
+  https://github.com/flip18731/qnx-virtio-crypto/blob/main/codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md
+  in the Best Codelab/Tutorial field; Best use of QNX-specific Technologies needs no extra field.
+- Video: public on YouTube, under 3 minutes. Its terminal output is real output recorded on
+  QNX OS 8.0 in QEMU and played back; the video says so on its title card (see `docs/DEMO.md`).
+- Image gallery: architecture frame first, then frames of the video (see `docs/DEMO.md`).
+- Do not add performance figures: the QNX non-commercial licence (s. 4.6(i)) does not allow
+  publishing them without BlackBerry's written approval.
