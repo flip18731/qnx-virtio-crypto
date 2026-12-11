@@ -1,0 +1,14 @@
+sealed vcguard.model -> guard.sealed: 2544 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
+authenticated: HMAC-SHA256 ok (tag sw), 2544-byte image
+decrypting on vcrypto (tag hw)
+installed guard.model: 2544 bytes
+[PASS] canaries: 64 sessions held 19.7x, rejected burst 53.7x, churn without cipher work 4.2x the threshold
+[PASS] selftest: non-finite and out-of-range inputs score finite (autoencoder <= bound 264.4) and are
+       flagged by the ensemble (fail towards anomalous, autoencoder threshold 1.362);
+       100000 random inputs finite and bounded; scoring deterministic. Per window and client: 560 multiply-adds,
+       19 activations, no allocation, no data-dependent branches.
+model version 1, window 500 ms, 16-8-3-8-16 autoencoder, 339 parameters, threshold 1.362
+features: messages ciphers creates destroys opens abandoned rejected quota-hits failed error-ratio churn request-size sessions-held priority high-priority-share threads
+>>> flip one byte of the sealed model
+REJECTED: authentication failed, the image was modified. Nothing was written.
+ls: bad.model*: No such file or directory

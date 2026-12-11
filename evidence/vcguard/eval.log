@@ -1,0 +1,20 @@
+2176539633 2544 vcguard.model
+                     | vcguard (ensemble) | its parts:  |                    | 3 hand-written     | baseline:          | rule:
+program      windows |                    | autoencoder | Mahalanobis        | rules              | max-|z|            | errors>50%
+vcdemo           269 |    0%     0 of 5    |          0% |    0%     0 of 5    |    0%     0 of 5    |    0%     0 of 5    |         0%
+vctest            21 |    0%     0 of 2    |          0% |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |         0%
+vcota             19 |    0%     0 of 2    |          0% |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |         0%
+?                  3 |   66%     0 of 3    |         66% |   66%     0 of 3    |    0%     0 of 3    |    0%     0 of 3    |         0%
+ab-churn          12 |  100%     1 of 1    |        100% |  100%     1 of 1    |  100%     1 of 1    |    0%     0 of 1    |         0%
+ab-squat          13 |  100%     1 of 1    |        100% |  100%     1 of 1    |  100%     1 of 1    |   92%     1 of 1    |        84%
+ab-scan           12 |  100%     1 of 1    |        100% |  100%     1 of 1    |  100%     1 of 1    |  100%     1 of 1    |       100%
+ab-fds            11 |  100%     1 of 1    |        100% |  100%     1 of 1    |    0%     0 of 1    |  100%     1 of 1    |         0%
+ab-hoard          39 |  100%     4 of 4    |        100% |  100%     4 of 4    |  100%     4 of 4    |   58%     4 of 4    |         5%
+ab-prio           11 |   18%     0 of 1    |         18% |    9%     0 of 1    |    0%     0 of 1    |    9%     0 of 1    |         0%
+vcfuzz            44 |   95%     2 of 3    |         95% |   95%     2 of 3    |   93%     2 of 3    |   95%     2 of 3    |        93%
+vcadv              5 |  100%     3 of 3    |        100% |  100%     3 of 3    |   60%     1 of 3    |   80%     3 of 3    |        40%
+x%: share of the program's windows flagged; a of b: processes contained under the evidence
+rule of vcguard run -k 2 (+1 per anomalous window, -0.5 per normal one, per process and per
+program; a program at 4 is a suspect, and its new processes are contained when they first
+appear), applied to each detector alike. All thresholds: 1.5 x the highest score on calibration
+processes the models never trained on. No attack was used for training or thresholds.

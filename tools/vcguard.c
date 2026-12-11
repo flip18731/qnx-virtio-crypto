@@ -4,12 +4,13 @@
  * devc-vcrypto keeps cumulative counters per client process (DCMD_VCRYPTO_CLIENTS:
  * messages, sessions created / destroyed / abandoned, cipher requests, rejected
  * requests, quota hits, ...). vcguard samples them once per window, turns each
- * active client's window into a feature vector and scores it with a small
- * autoencoder that was trained on normal clients only. A client the model
- * cannot reconstruct - one that behaves unlike anything it has seen - is
- * reported, and after K anomalous windows in a row its session quota is lowered
- * (DCMD_VCRYPTO_CLIENT_LIMIT). The driver allows that only to go down, never
- * below one session, so a false alarm costs a client capacity, not service.
+ * active client's window into a feature vector and scores it with an ensemble
+ * of a small autoencoder and a Mahalanobis distance, both fitted to normal
+ * clients only (docs/AI.md). A client whose evidence (+1 per anomalous window,
+ * -0.5 per normal one) reaches K is limited through the driver
+ * (DCMD_VCRYPTO_CLIENT_LIMIT). The driver only ever lowers a limit, never
+ * below one session and 5 requests/s, so a false alarm costs a client
+ * capacity, not service.
  *
  *   vcguard record OUT.csv [seconds]   write one feature row per active client and window
  *   vcguard train IN.csv MODEL [ver [seed]]  fit the autoencoder to IN.csv (normal clients only);
@@ -88,7 +89,8 @@ static uint32_t crc32(const void *p, size_t n)
 
 /*
  * Bounded inference. Every window costs the same for every input: the
- * network is 256 multiply-adds + 32 bias adds + 19 activations, there are no
+ * network is 304 multiply-adds + 35 bias adds + 19 activations (plus 256 for
+ * the Mahalanobis baseline), there are no
  * data-dependent branches (clamps are fminf/fmaxf), no allocation, and a
  * non-finite or out-of-range input saturates at +-ZMAX - which reconstructs
  * badly, so it fails towards "anomalous", never towards "normal".
@@ -184,6 +186,37 @@ static float score_bound(const model_t *m)
     return t / NF;
 }
 
+/* the largest Mahalanobis score any (clamped) input can get */
+static float maha_bound(const model_t *m)
+{
+    float t = 0;
+    for (int i = 0; i < NF; i++) for (int j = 0; j < NF; j++) t += fabsf(m->icov[i][j]);
+    return t * ZMAX * ZMAX / NF;
+}
+
+/*
+ * Canaries: three windows of obvious abuse, built from the model's own mean
+ * (normal) window - 64 sessions held; a burst of rejected requests and nothing
+ * else; churn without cipher work. A model that does not flag all three is
+ * refused at load, so a corrupted, poisoned or null model (e.g. all weights
+ * and thresholds tuned to pass everything) cannot be installed even with a
+ * valid CRC. Returns the first canary not flagged, or -1.
+ */
+static int canaries(const model_t *m, float out[3])
+{
+    for (int c = 0; c < 3; c++) {
+        float x[NF];
+        for (int i = 0; i < NF; i++) x[i] = m->mean[i];
+        if (c == 0) { x[12] = 1.0f; x[2] = log1pf(64.0f); }
+        if (c == 1) { x[6] = log1pf(30.0f); x[9] = 1.0f; x[1] = 0.0f; }
+        if (c == 2) { x[2] = x[3] = log1pf(100.0f); x[10] = 1.0f; x[1] = 0.0f; }
+        float s = score_ens(m, x, NULL);
+        if (out) out[c] = s;
+        if (!(s > 1.0f)) return c;
+    }
+    return -1;
+}
+
 static int model_save(const char *path, const model_t *m)
 {
     FILE *f = fopen(path, "wb");
@@ -209,8 +242,14 @@ static int model_load(const char *path, model_t *m)
         if (!isfinite(p[i])) { fprintf(stderr, "vcguard: %s: non-finite parameter\n", path); return 1; }
     }
     for (int i = 0; i < NF; i++) if (!(m->sd[i] > 0)) { fprintf(stderr, "vcguard: %s: bad scale\n", path); return 1; }
-    if (!(m->thr > 0) || !(m->thr < score_bound(m)) || !(m->thr_maha > 0) || !(m->thr_z > 0) || m->window_ms < 100 || m->window_ms > 60000) {
+    if (!(m->thr > 0) || !(m->thr < score_bound(m)) || !(m->thr_maha > 0) || !(m->thr_maha < maha_bound(m)) ||
+        !(m->thr_z > 0) || m->window_ms < 100 || m->window_ms > 60000) {
         fprintf(stderr, "vcguard: %s: bad threshold or window\n", path);
+        return 1;
+    }
+    int bad = m->mask ? -1 : canaries(m, NULL);
+    if (bad >= 0) {
+        fprintf(stderr, "vcguard: %s: canary %d (obvious abuse) not flagged: model refused\n", path, bad);
         return 1;
     }
     return 0;
@@ -250,6 +289,17 @@ static void features(const vcrypto_client_stats_t *a, const vcrypto_client_stats
 /* the hand-written rule vcguard is compared with: "most requests fail" */
 static int rule_flags(const float x[NF]) { return x[9] > 0.5f; }
 
+/*
+ * A stronger baseline: three hand-written rules, each aimed at one of the
+ * abuse patterns of tests/abuse.c (written with those attacks in mind, which
+ * favours the rules): a process holds more than 16 sessions; it creates
+ * clearly more sessions than it does cipher work; most of its requests fail.
+ */
+static int rules3_flags(const float x[NF])
+{
+    return x[12] > 16.0f / 64.0f || expm1f(x[2]) > expm1f(x[1]) + 8.0f || x[9] > 0.5f;
+}
+
 /* a window counts if the client did anything, or holds device sessions: a
    client that grabs sessions and then sits on them must not go unscored */
 static int active(const vcrypto_client_stats_t *a, const vcrypto_client_stats_t *b)
@@ -273,17 +323,59 @@ static void exe_name(int pid, char *buf, size_t n)
     fclose(f);
 }
 
+/*
+ * Evidence per program as well as per process. A client that forks a new
+ * process for every burst never collects K windows in one process; the
+ * program does. Same leaky rule (+1 per anomalous window of any of its
+ * processes, -0.5 per normal one); at FAM_MUL x K the program is a suspect,
+ * and while it is, each new process of it is contained at level 1 as soon as
+ * it is seen - a process that lives shorter than a window would otherwise be
+ * gone before its first window is scored. Level 1 is the mild one (1 session,
+ * RATE_L1 requests/s); the suspicion fades with the program's normal windows.
+ * Not for processes whose name could not be read ("?"): that is no program.
+ */
+#define FAM_MUL 2
+#define NFAM 64
+typedef struct { char exe[32]; float ev; } fam_t;
+
+static fam_t *fam_get(fam_t *fam, int *nf, const char *exe)
+{
+    if (!strcmp(exe, "?")) return NULL;
+    for (int i = 0; i < *nf; i++) if (!strcmp(fam[i].exe, exe)) return &fam[i];
+    int i = *nf;
+    if (i == NFAM) {                    /* full: reuse the least suspect entry */
+        i = 0;
+        for (int j = 1; j < NFAM; j++) if (fam[j].ev < fam[i].ev) i = j;
+        if (fam[i].ev > 0.0f) return NULL;
+    } else (*nf)++;
+    memset(&fam[i], 0, sizeof(fam[0]));
+    snprintf(fam[i].exe, sizeof(fam[0].exe), "%s", exe);
+    return &fam[i];
+}
+
+static float leaky(float ev, int anomalous) { return anomalous ? ev + 1.0f : (ev > 0.5f ? ev - 0.5f : 0.0f); }
+/* the program's counter falls only with normal windows of processes that were
+   anomalous before: a harmless copy running alongside cannot wash it out */
+static float fam_step(float ev, int anomalous, int was_flagged)
+{
+    return anomalous ? ev + 1.0f : (was_flagged ? leaky(ev, 0) : ev);
+}
+
 /* ------------------------------------------------------------ telemetry */
 
 typedef struct {
     vcrypto_client_stats_t base;            /* counters at the start of the current window */
     int32_t pid;
     uint32_t seq;
-    int used, open, level;
+    int used, open, level, carried, flagged;
     float evidence;                         /* leaky: +1 per anomalous window, -0.5 per normal one */
     char exe[32];
 } track_t;
 static track_t trk[VCRYPTO_MAX_CLIENTS * 2];
+
+/* containment levels carried over a driver restart: the new driver instance
+   starts without limits, so vcguard applies them again (see run_fn) */
+static struct { int32_t pid; int level; } carry[VCRYPTO_MAX_CLIENTS * 2];
 
 static int snapshot(int fd, vcrypto_clients_t *c)
 {
@@ -312,6 +404,9 @@ static track_t *track_new(const vcrypto_client_stats_t *s)
     t->pid = s->pid;
     t->seq = s->seq;
     exe_name(s->pid, t->exe, sizeof(t->exe));
+    for (unsigned i = 0; i < sizeof(carry) / sizeof(carry[0]); i++) {
+        if (carry[i].pid == s->pid && carry[i].level > 0) { t->carried = carry[i].level; carry[i].pid = 0; }
+    }
     return t;
 }
 
@@ -340,7 +435,8 @@ static unsigned window_ms(void)
  */
 #define POLL_MS 50
 typedef void (*window_fn)(track_t *t, const vcrypto_client_stats_t *now, const float x[NF], void *arg);
-static int sample_loop(unsigned wms, long seconds, window_fn fn, void *arg)
+typedef void (*new_fn)(track_t *t, const vcrypto_client_stats_t *now, void *arg);
+static int sample_loop(unsigned wms, long seconds, window_fn fn, new_fn nfn, void *arg)
 {
     int fd = open(VCRYPTO_PATH, O_RDWR);
     if (fd < 0) { fprintf(stderr, "vcguard: %s: %s\n", VCRYPTO_PATH, strerror(errno)); return 1; }
@@ -355,6 +451,21 @@ static int sample_loop(unsigned wms, long seconds, window_fn fn, void *arg)
             sleep_ms(wms);
             fd = open(VCRYPTO_PATH, O_RDWR);
             if (fd < 0) continue;
+            /* keep the levels of limited clients that still live, also those
+               not yet restored from an earlier restart */
+            for (unsigned i = 0; i < sizeof(trk) / sizeof(trk[0]); i++) {
+                if (!trk[i].used || trk[i].level == 0 || trk[i].pid <= 0) continue;
+                unsigned j, fr = sizeof(carry) / sizeof(carry[0]);
+                for (j = 0; j < sizeof(carry) / sizeof(carry[0]); j++) {
+                    if (carry[j].pid == trk[i].pid) break;
+                    if (carry[j].pid == 0 && fr == sizeof(carry) / sizeof(carry[0])) fr = j;
+                }
+                if (j == sizeof(carry) / sizeof(carry[0])) j = fr;
+                if (j < sizeof(carry) / sizeof(carry[0])) { carry[j].pid = trk[i].pid; carry[j].level = trk[i].level; }
+            }
+            for (unsigned j = 0; j < sizeof(carry) / sizeof(carry[0]); j++) {
+                if (carry[j].pid > 0 && kill(carry[j].pid, 0) == -1 && errno == ESRCH) carry[j].pid = 0;
+            }
             memset(trk, 0, sizeof(trk));
             first = 1;
             tick = 0;
@@ -368,6 +479,7 @@ static int sample_loop(unsigned wms, long seconds, window_fn fn, void *arg)
             if (t == NULL) {
                 t = track_new(s);
                 if (first) t->base = *s;        /* existed before we started */
+                else if (nfn) nfn(t, s, arg);
             }
             t->open = (s->flags & VCRYPTO_CLIENT_OPEN) != 0;
             if (!boundary) continue;
@@ -402,7 +514,7 @@ static int cmd_record(const char *out, long seconds)
     FILE *f = fopen(out, "a");
     if (!f) { perror(out); return 1; }
     printf("vcguard: recording client windows to %s (window %u ms)\n", out, window_ms());
-    int rc = sample_loop(window_ms(), seconds, rec_fn, f);
+    int rc = sample_loop(window_ms(), seconds, rec_fn, NULL, f);
     fclose(f);
     return rc;
 }
@@ -598,9 +710,14 @@ static int cmd_eval(const char *mpath, const char *in, int k)
     row_t *rows;
     int n = load_csv(in, &rows);
     if (n <= 0) { fprintf(stderr, "vcguard: %s: no rows\n", in); return 1; }
-    struct { char exe[32]; int n, ae, z, maha, ens, rule, procs, alerted; } t[64];
-    static struct { int pid, alerted; float ev; } p[1024];
-    int np = 0;
+    /* four detectors, each with the same evidence rule as run (per process and per
+       program): 0 = vcguard's ensemble, 1 = its Mahalanobis part alone,
+       2 = three hand-written rules, 3 = max-|z| */
+    enum { ND = 4 };
+    struct { char exe[32]; int n, ae, rule, procs, win[ND], alerted[ND]; } t[64];
+    static struct { int pid, alerted[ND], flagged[ND]; float ev[ND]; } p[1024];
+    int np = 0, nf[ND] = { 0 };
+    static fam_t fam[ND][NFAM];
     const char *show = getenv("VCGUARD_SHOW");      /* print the flagged windows of this program */
     int nt = 0;
     for (int r = 0; r < n; r++) {
@@ -613,61 +730,73 @@ static int cmd_eval(const char *mpath, const char *in, int k)
             nt++;
         }
         float err[NF], sc = score(&m, rows[r].x, err);
-        int flag = score_ens(&m, rows[r].x, NULL) > 1.0f;
-        if (flag && show && !strcmp(show, rows[r].exe)) {
+        int f[ND] = { score_ens(&m, rows[r].x, NULL) > 1.0f, score_maha(&m, rows[r].x) > m.thr_maha,
+                      rules3_flags(rows[r].x), score_z(&m, rows[r].x) > m.thr_z };
+        if (f[0] && show && !strcmp(show, rows[r].exe)) {
             printf("%s pid %d score %.3f:", rows[r].exe, rows[r].pid, sc);
             for (int i = 0; i < NF; i++) printf(" %s=%.2f(%.1f)", fname[i], rows[r].x[i], err[i]);
             printf("\n");
         }
         t[j].n++;
         t[j].ae += sc > m.thr;
-        t[j].ens += flag;
-        t[j].z += score_z(&m, rows[r].x) > m.thr_z;
-        t[j].maha += score_maha(&m, rows[r].x) > m.thr_maha;
         t[j].rule += rule_flags(rows[r].x);
-        /* per process: would vcguard run -k K have contained it? (same evidence rule as run) */
         int q;
         for (q = 0; q < np && p[q].pid != rows[r].pid; q++) {}
-        if (q == np) {
+        int fresh = q == np;
+        if (fresh) {
             if (np == 1024) continue;
             memset(&p[np], 0, sizeof(p[0]));
             p[np].pid = rows[r].pid;
             np++;
             t[j].procs++;
         }
-        p[q].ev = flag ? p[q].ev + 1.0f : (p[q].ev > 0.5f ? p[q].ev - 0.5f : 0.0f);
-        if (p[q].ev >= (float)k && !p[q].alerted) { p[q].alerted = 1; t[j].alerted++; }
+        for (int d = 0; d < ND; d++) {
+            fam_t *fa = fam_get(fam[d], &nf[d], rows[r].exe);
+            int sus = fa && fa->ev >= (float)(FAM_MUL * k);
+            t[j].win[d] += f[d];
+            p[q].ev[d] = leaky(p[q].ev[d], f[d]);
+            if (fa) fa->ev = fam_step(fa->ev, f[d], p[q].flagged[d]);
+            p[q].flagged[d] |= f[d];
+            if ((p[q].ev[d] >= (float)k || (sus && fresh)) && !p[q].alerted[d]) { p[q].alerted[d] = 1; t[j].alerted[d]++; }
+        }
     }
-    printf("%-10s %7s | %-24s | %-23s | %10s %10s\n", "", "", "vcguard (ensemble)", "its two parts", "baseline:", "rule:");
-    printf("%-10s %7s | %8s %15s | %11s %11s | %10s %10s\n", "program", "windows", "windows", "processes", "autoencoder",
-           "Mahalanobis", "max-|z|", "errors>50%");
+    printf("%-12s %7s | %-18s | %-11s | %-18s | %-18s | %-18s | %s\n", "", "", "vcguard (ensemble)", "its parts:",
+           "", "3 hand-written", "baseline:", "rule:");
+    printf("%-12s %7s | %-18s | %-11s | %-18s | %-18s | %-18s | %s\n", "program", "windows", "", "autoencoder",
+           "Mahalanobis", "rules", "max-|z|", "errors>50%");
     for (int j = 0; j < nt; j++) {
-        printf("%-10s %7d | %7d%% %7d of %-5d | %10d%% %10d%% | %9d%% %9d%%\n", t[j].exe, t[j].n, 100 * t[j].ens / t[j].n,
-               t[j].alerted, t[j].procs, 100 * t[j].ae / t[j].n, 100 * t[j].maha / t[j].n, 100 * t[j].z / t[j].n,
-               100 * t[j].rule / t[j].n);
+        printf("%-12s %7d | %4d%% %5d of %-4d | %10d%% ", t[j].exe, t[j].n, 100 * t[j].win[0] / t[j].n, t[j].alerted[0],
+               t[j].procs, 100 * t[j].ae / t[j].n);
+        for (int d = 1; d < ND; d++) printf("| %4d%% %5d of %-4d ", 100 * t[j].win[d] / t[j].n, t[j].alerted[d], t[j].procs);
+        printf("| %9d%%\n", 100 * t[j].rule / t[j].n);
     }
-    printf("windows: share of the program's windows flagged; processes: contained by vcguard run -k %d\n"
-           "(evidence +1 per anomalous window, -0.5 per normal one). All thresholds: %.1f x the highest score\n"
-           "on calibration processes the models never trained on. No attack was used for training or thresholds.%s\n",
-           k, CAL_MARGIN, m.mask ? "\nFeatures masked in this model (ablation)." : "");
+    printf("x%%: share of the program's windows flagged; a of b: processes contained under the evidence\n"
+           "rule of vcguard run -k %d (+1 per anomalous window, -0.5 per normal one, per process and per\n"
+           "program; a program at %d is a suspect, and its new processes are contained when they first\n"
+           "appear), applied to each detector alike. All thresholds: %.1f x the highest score on calibration\n"
+           "processes the models never trained on. No attack was used for training or thresholds.%s\n",
+           k, FAM_MUL * k, CAL_MARGIN, m.mask ? "\nFeatures masked in this model (ablation)." : "");
     free(rows);
     return 0;
 }
 
 /* ------------------------------------------------------------------ run */
 
-typedef struct { const model_t *m; int fd, enforce, k, trace; } run_t;
+typedef struct { const model_t *m; int fd, enforce, k, trace, demote, nf; fam_t fam[NFAM]; } run_t;
 
 /*
  * Graded, tighten-only response, enforced by the driver:
  *   level 1  (evidence >= K)      1 session (sessions above it are revoked), RATE_L1 requests/s
  *   level 2  (evidence >= K + 4)  VCRYPTO_RATE_FLOOR requests/s, and a client that sends at
  *                                  high priority has its threads lowered (SchedSet)
- * Throttled requests count as quota hits, so a client that keeps pushing stays
- * anomalous and climbs; one that behaves stays where it is - nothing is ever relaxed.
+ * The driver counts the consequences of a limit (refused by the rate or a
+ * lowered quota, a revoked session id) as throttled, which is not a feature:
+ * a client climbs only by going on with what made it anomalous. Nothing is
+ * ever relaxed.
  */
 #define RATE_L1 50u
 #define DEMOTE_PRIO 8           /* below the default priority (10) of ordinary threads */
+static void demote(run_t *r, track_t *t, const vcrypto_client_stats_t *s);
 static void contain(run_t *r, track_t *t, const vcrypto_client_stats_t *s, int level)
 {
     static const char *what[] = { "", "1 session, %u requests/s", "%u requests/s" };
@@ -675,25 +804,43 @@ static void contain(run_t *r, track_t *t, const vcrypto_client_stats_t *s, int l
     unsigned rate = level == 1 ? RATE_L1 : VCRYPTO_RATE_FLOOR;
     if (level == 1) l.max_sessions = VCRYPTO_LIMIT_FLOOR;
     l.max_rate = rate;
-    t->level = level;
     char desc[64];
     snprintf(desc, sizeof(desc), what[level], rate);
     if (!r->enforce) {
+        t->level = level;
         printf("vcguard: pid %d (%s) would be contained, level %d: %s (report-only)\n", (int)s->pid, t->exe, level, desc);
         return;
     }
     int rc = devctl(r->fd, DCMD_VCRYPTO_CLIENT_LIMIT, &l, sizeof(l), NULL);
+    if (rc == EBADF) {                          /* the driver restarted: this descriptor is dead */
+        close(r->fd);
+        r->fd = open(VCRYPTO_PATH, O_RDWR);
+        rc = r->fd < 0 ? errno : devctl(r->fd, DCMD_VCRYPTO_CLIENT_LIMIT, &l, sizeof(l), NULL);
+    }
+    if (rc == EOK) t->level = level;            /* else: tried again at the next anomalous window */
     if (rc == EOK) printf("vcguard: pid %d (%s) contained, level %d: %s (enforced by the driver, other clients unaffected)\n",
                           (int)s->pid, t->exe, level, desc);
     else printf("vcguard: containing pid %d failed: %s\n", (int)s->pid, strerror(rc));
-    /* level 2 and the client sends at high priority: lower the threads the
-       driver saw it use. Through priority inheritance this also lowers the
-       priority the driver works at for it - the kernel does the rest. */
-    if (level == 2 && s->prio_max > VCRYPTO_HI_PRIO) {
+    /* through priority inheritance, lowering the client's threads also lowers
+       the priority the driver works at for it */
+    demote(r, t, s);
+}
+
+/* level 2 and the client sends at high priority: lower the threads the
+   driver saw it use - only lower, never raise, and keep their policy. Done
+   again at each anomalous window, so a client that raises itself back is
+   lowered again. */
+static void demote(run_t *r, track_t *t, const vcrypto_client_stats_t *s)
+{
+    if (t->level == 2 && r->enforce && r->demote && s->prio_max > VCRYPTO_HI_PRIO) {
         for (int i = 0; i < 4; i++) {
             if (s->tids[i] <= 0) continue;
-            struct sched_param sp = { .sched_priority = DEMOTE_PRIO };
-            if (SchedSet(s->pid, s->tids[i], SCHED_RR, &sp) == -1) {
+            struct sched_param sp;
+            int pol = SchedGet(s->pid, s->tids[i], &sp);
+            /* the base priority: the current one may be a priority-inheritance boost */
+            if (pol == -1 || sp.sched_priority <= DEMOTE_PRIO) continue;
+            sp.sched_priority = DEMOTE_PRIO;
+            if (SchedSet(s->pid, s->tids[i], pol, &sp) == -1) {
                 if (errno != ESRCH) printf("vcguard: demoting pid %d tid %d: %s\n", (int)s->pid, s->tids[i], strerror(errno));
             } else {
                 printf("vcguard: pid %d (%s) thread %d demoted to priority %d\n", (int)s->pid, t->exe, s->tids[i], DEMOTE_PRIO);
@@ -712,62 +859,119 @@ static float natural(int f, float v)
     return v;                                                   /* ratios */
 }
 
-/*
- * Counterfactual explanation: what would have to change for this window to
- * score normal, everything else unchanged. First the largest value of the
- * most suspicious feature that is normal (a 16-step grid); if no single
- * feature suffices, the fewest suspicious features (up to 4, by
- * reconstruction error) that, at their usual level, make it normal. At most
- * 20 forward passes: bounded, like the score itself.
- */
-static void counterfactual(const model_t *m, const float x[NF], const float err[NF], char *out, size_t n)
+/* a volume relative to its mean in normal use */
+static float rel(const model_t *m, int f, float v)
 {
-    int ord[NF];
-    for (int i = 0; i < NF; i++) ord[i] = i;
-    for (int i = 1; i < NF; i++)
-        for (int j = i; j > 0 && err[ord[j]] > err[ord[j - 1]]; j--) { int t = ord[j]; ord[j] = ord[j - 1]; ord[j - 1] = t; }
-    int f = ord[0];
-    float y[NF];
-    memcpy(y, x, sizeof(y));
-    for (int k = 1; k <= 15; k++) {
-        y[f] = x[f] * (float)(15 - k) / 15.0f;
-        if (score_ens(m, y, NULL) <= 1.0f) {
-            snprintf(out, n, "normal at %s <= %.4g (now %.4g)", fname[f], (double)natural(f, y[f]), (double)natural(f, x[f]));
-            return;
+    float u = natural(f, m->mean[f]);
+    return natural(f, v) / (u > 0.5f ? u : 0.5f);
+}
+
+/*
+ * Explanation and counterfactual, for the ensemble as a whole: greedily
+ * pick the feature whose return to its usual value lowers the ensemble score
+ * most, then the next, until the window would be normal (at most EXPL steps).
+ * The chosen features are the explanation; for the last one a 16-step grid
+ * finds how far it alone would have had to come down. At most
+ * EXPL x NF + 16 forward passes: bounded, like the score itself.
+ */
+#define EXPL 4
+static int explain(const model_t *m, const float x[NF], int pick[EXPL], float y[NF])
+{
+    memcpy(y, x, sizeof(float) * NF);
+    int np = 0;
+    while (np < EXPL) {
+        int best = -1;
+        float bs = score_ens(m, y, NULL);
+        for (int i = 0; i < NF; i++) {
+            if (m->mask >> i & 1u) continue;
+            float keep = y[i];
+            y[i] = m->mean[i];
+            float sc = score_ens(m, y, NULL);
+            y[i] = keep;
+            if (sc < bs) { bs = sc; best = i; }
+        }
+        if (best < 0) break;
+        pick[np++] = best;
+        y[best] = m->mean[best];
+        if (bs <= 1.0f) return np;              /* these np features explain it */
+    }
+    return -np;                                  /* not explained by EXPL features */
+}
+
+static void describe(const model_t *m, int f, float v, char *out, size_t n)
+{
+    if (f <= 4) snprintf(out, n, "%s %.1fx usual", fname[f], (double)rel(m, f, v));
+    else snprintf(out, n, "%s %.4g (usual %.3g)", fname[f], (double)natural(f, v), (double)natural(f, m->mean[f]));
+}
+
+static void counterfactual(const model_t *m, const float x[NF], int pick[EXPL], int np, char *out, size_t n)
+{
+    char d[80];
+    int k = np < 0 ? -np : np;
+    if (k == 0) { snprintf(out, n, "no single feature stands out"); return; }
+    if (np == 1) {                               /* one feature: how far would it have had to come down? */
+        int f = pick[0];
+        float y[NF];
+        memcpy(y, x, sizeof(y));
+        for (int s = 1; s <= 16; s++) {
+            y[f] = x[f] + (m->mean[f] - x[f]) * (float)s / 16.0f;
+            if (score_ens(m, y, NULL) <= 1.0f) {
+                if (f <= 4) snprintf(out, n, "normal at %s %.1fx usual (now %.1fx)", fname[f], (double)rel(m, f, y[f]), (double)rel(m, f, x[f]));
+                else snprintf(out, n, "normal at %s %.4g (now %.4g)", fname[f], (double)natural(f, y[f]), (double)natural(f, x[f]));
+                return;
+            }
         }
     }
-    memcpy(y, x, sizeof(y));
-    size_t w = (size_t)snprintf(out, n, "normal only if");
-    for (int c = 0; c < 4 && w < n; c++) {
-        int g = ord[c];
-        y[g] = m->mean[g];
-        w += (size_t)snprintf(out + w, n - w, "%s %s %.4g (usual %.3g)", c ? "," : "", fname[g], (double)natural(g, x[g]),
-                              (double)natural(g, m->mean[g]));
-        if (score_ens(m, y, NULL) <= 1.0f) { if (w < n) snprintf(out + w, n - w, " were usual"); return; }
+    size_t w = (size_t)snprintf(out, n, "%s", np > 0 ? "normal if usual:" : "most unusual:");
+    for (int c = 0; c < k && w < n; c++) {
+        describe(m, pick[c], x[pick[c]], d, sizeof(d));
+        w += (size_t)snprintf(out + w, n - w, "%s %s", c ? "," : "", d);
     }
-    snprintf(out, n, "far from normal in more than 4 features");
 }
 
 static void run_fn(track_t *t, const vcrypto_client_stats_t *s, const float x[NF], void *arg)
 {
     run_t *r = arg;
+    if (t->carried) {                               /* the driver restarted: restore its limits */
+        int lv = t->carried;
+        t->carried = 0;
+        printf("vcguard: driver restarted, limits of pid %d (%s) restored\n", (int)s->pid, t->exe);
+        contain(r, t, s, 1);
+        if (lv >= 2 && t->level == 1) contain(r, t, s, 2);
+    }
     float err[NF];
     float sc = score_ens(r->m, x, err);
     int anomalous = sc > 1.0f;
-    t->evidence = anomalous ? t->evidence + 1.0f : (t->evidence > 0.5f ? t->evidence - 0.5f : 0.0f);
+    fam_t *fa = fam_get(r->fam, &r->nf, t->exe);
+    t->evidence = leaky(t->evidence, anomalous);
+    if (fa) fa->ev = fam_step(fa->ev, anomalous, t->flagged);
+    t->flagged |= anomalous;
     if (r->trace) printf("T %d %s %.3f 1.000 %d\n", (int)s->pid, t->exe, sc, t->level);
     if (!anomalous) return;
-    int a = 0, b = 1;
-    if (err[b] > err[a]) { a = 1; b = 0; }
-    for (int i = 2; i < NF; i++) {
-        if (err[i] > err[a]) { b = a; a = i; } else if (err[i] > err[b]) b = i;
-    }
-    char why[200];
-    counterfactual(r->m, x, err, why, sizeof(why));
-    printf("vcguard: ANOMALY pid %d (%s) score %.1f x threshold  [%s, %s]  evidence %.1f\n"
-           "         why: %s\n", (int)s->pid, t->exe, sc, fname[a], fname[b], t->evidence, why);
+    int pick[EXPL];
+    float y[NF];
+    int np = explain(r->m, x, pick, y);
+    char why[240];
+    counterfactual(r->m, x, pick, np, why, sizeof(why));
+    printf("vcguard: ANOMALY pid %d (%s) score %.1f x threshold  evidence %.1f\n"
+           "         why: %s\n", (int)s->pid, t->exe, sc, t->evidence, why);
+    /* the overflow slot (pid -1) mixes processes that found no slot of their
+       own: reported, never contained (the driver gives it a small quota) */
+    if (s->pid <= 0) return;
     if (t->level < 1 && t->evidence >= (float)r->k) contain(r, t, s, 1);
     else if (t->level == 1 && t->evidence >= (float)r->k + 4.0f) contain(r, t, s, 2);
+    else if (t->level == 2) demote(r, t, s);
+}
+
+/* a new process of a suspect program: contained at level 1 on sight */
+static void run_new(track_t *t, const vcrypto_client_stats_t *s, void *arg)
+{
+    run_t *r = arg;
+    fam_t *fa = fam_get(r->fam, &r->nf, t->exe);
+    /* a process that reconnects after a driver restart gets its own levels back (run_fn) */
+    if (s->pid <= 0 || t->carried || fa == NULL || fa->ev < (float)(FAM_MUL * r->k)) return;
+    printf("vcguard: new pid %d of %s, a suspect program (evidence %.1f over its processes)\n", (int)s->pid, t->exe, fa->ev);
+    contain(r, t, s, 1);
 }
 
 /* rollback protection: refuse a model older than the newest one loaded before */
@@ -786,34 +990,47 @@ static int check_version(uint32_t v)
 }
 
 /*
- * Least privilege: after start-up the guard keeps exactly one ability, to
- * change the scheduling of other processes' threads (for level 2), and that
- * only for priorities at or below DEMOTE_PRIO is ever used. Everything else
- * - spawning, mapping memory, I/O privilege, changing ids, ... - is denied
- * and locked. The guard can read telemetry and lower limits because the
- * driver allows root or its -G uid to; it cannot raise anything there.
+ * Least privilege: after start-up the guard keeps a read-only ability to
+ * query other processes (their names, through /proc) and at most one more, to
+ * change the scheduling of other processes' threads (for level 2; QNX has no
+ * subrange for it, so it is not limited to low priorities - the code only
+ * ever sets DEMOTE_PRIO). With -D it keeps none. Everything else - spawning,
+ * mapping memory, I/O privilege, changing ids, ... - is denied and locked,
+ * and with -U uid:gid it also stops running as root. The guard can read
+ * telemetry and lower limits because the driver allows root or its -G uid
+ * to; it cannot raise anything there.
  */
-static int drop_privileges(void)
+static int drop_privileges(int demote, int set_ids, uid_t uid, gid_t gid)
 {
     const unsigned keep = PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_LOCK;
     const unsigned deny = PROCMGR_ADN_ROOT | PROCMGR_ADN_NONROOT | PROCMGR_AOP_DENY | PROCMGR_AOP_LOCK;
-    return procmgr_ability(0, keep | PROCMGR_AID_SCHEDULE, deny | PROCMGR_AID_EOL);
+    /* -U: become uid:gid first (that needs SETUID/SETGID once), then lock everything */
+    /* XPROCESS_QUERY (read-only): name the clients through /proc after leaving root */
+    int rc = procmgr_ability(0, (demote ? keep : deny) | PROCMGR_AID_SCHEDULE, keep | PROCMGR_AID_XPROCESS_QUERY,
+                             PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_SETUID,
+                             PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_SETGID, deny | PROCMGR_AID_EOL);
+    if (rc != EOK) return rc;
+    if (set_ids && (setgroups(0, NULL) == -1 || setgid(gid) == -1 || setuid(uid) == -1)) return errno;
+    return procmgr_ability(0, deny | PROCMGR_AID_SETUID, deny | PROCMGR_AID_SETGID, PROCMGR_AID_EOL);
 }
 
-static int cmd_run(const char *mpath, int enforce, int k, int trace)
+static int cmd_run(const char *mpath, int enforce, int k, int trace, int demote, int set_ids, uid_t uid, gid_t gid)
 {
     static model_t m;
-    if (model_load(mpath, &m) || check_version(m.version)) return 1;
-    int prc = drop_privileges();
+    if (model_load(mpath, &m)) return 1;
+    if (m.mask) { fprintf(stderr, "vcguard: %s: features masked (an ablation model): not for run\n", mpath); return 1; }
+    if (check_version(m.version)) return 1;
+    int prc = drop_privileges(demote, set_ids, uid, gid);
     if (prc != EOK) { fprintf(stderr, "vcguard: cannot drop privileges: %s\n", strerror(prc)); return 1; }
-    run_t r = { .m = &m, .enforce = enforce, .k = k, .trace = trace };
+    static run_t r;
+    r = (run_t){ .m = &m, .enforce = enforce, .k = k, .trace = trace, .demote = demote };
     r.fd = open(VCRYPTO_PATH, O_RDWR);
     if (r.fd < 0) { fprintf(stderr, "vcguard: %s: %s\n", VCRYPTO_PATH, strerror(errno)); return 1; }
     printf("vcguard: model v%u loaded (%zu parameters, threshold %.3f), watching %s, %s\n", m.version, PCOUNT, m.thr,
            VCRYPTO_PATH, enforce ? "containing at evidence" : "report only");
     if (enforce) printf("         %d (+1 per anomalous window, -0.5 per normal one)\n", k);
     fflush(stdout);
-    int rc = sample_loop(m.window_ms, -1, run_fn, &r);
+    int rc = sample_loop(m.window_ms, -1, run_fn, run_new, &r);
     close(r.fd);
     return rc;
 }
@@ -853,6 +1070,11 @@ static int cmd_selftest(const char *mpath)
         float s1 = score(&m, x, NULL);
         if (!isfinite(s1) || s1 > bound || !isfinite(score_ens(&m, x, NULL))) { fails++; if (fails < 5) printf("FAIL random input: score %g\n", (double)s1); }
     }
+    float cs[3] = { 0, 0, 0 };
+    int cb = canaries(&m, cs);
+    if (cb >= 0) fails++;
+    printf("[%s] canaries: 64 sessions held %.1fx, rejected burst %.1fx, churn without cipher work %.1fx the threshold\n",
+           cb >= 0 ? "FAIL" : "PASS", (double)cs[0], (double)cs[1], (double)cs[2]);
     printf("[%s] selftest: non-finite and out-of-range inputs score finite (autoencoder <= bound %.1f) and are\n"
            "       flagged by the ensemble (fail towards anomalous, autoencoder threshold %.3f);\n"
            "       100000 random inputs finite and bounded; scoring deterministic. Per window and client: %d multiply-adds,\n"
@@ -885,15 +1107,23 @@ int main(int argc, char *argv[])
     if (argc == 3 && !strcmp(argv[1], "info")) return cmd_info(argv[2]);
     if (argc == 3 && !strcmp(argv[1], "selftest")) return cmd_selftest(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "run")) {
-        int enforce = 1, k = 2, trace = 0;
+        int enforce = 1, k = 2, trace = 0, demote = 1, set_ids = 0;
+        uid_t uid = 0;
+        gid_t gid = 0;
         for (int i = 3; i < argc; i++) {
             if (!strcmp(argv[i], "-n")) enforce = 0;
             else if (!strcmp(argv[i], "-t")) trace = 1;
+            else if (!strcmp(argv[i], "-D")) demote = 0;     /* no level-2 demotion: no scheduling ability at all */
             else if (!strcmp(argv[i], "-k") && i + 1 < argc) k = atoi(argv[++i]);
+            else if (!strcmp(argv[i], "-U") && i + 1 < argc) {
+                unsigned u, g;
+                if (sscanf(argv[++i], "%u:%u", &u, &g) != 2) { fprintf(stderr, "vcguard: -U uid:gid\n"); return 2; }
+                uid = (uid_t)u; gid = (gid_t)g; set_ids = 1;
+            }
         }
-        return cmd_run(argv[2], enforce, k < 1 ? 1 : k, trace);
+        return cmd_run(argv[2], enforce, k < 1 ? 1 : k, trace, demote, set_ids, uid, gid);
     }
     fprintf(stderr, "usage: %s record OUT.csv [seconds] | train IN.csv MODEL [version [seed]] | eval MODEL IN.csv\n"
-                    "       %s run MODEL [-n] [-t] [-k K] | info MODEL | selftest MODEL\n", argv[0], argv[0]);
+                    "       %s run MODEL [-n] [-t] [-k K] [-U uid:gid] [-D] | info MODEL | selftest MODEL\n", argv[0], argv[0]);
     return 2;
 }

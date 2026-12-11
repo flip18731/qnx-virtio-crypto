@@ -1,14 +1,15 @@
 #!/bin/bash
 # The 3-minute demo, scripted. Run after scripts/dev.sh deploy.
 #   scripts/demo.sh            all scenes
-#   scripts/demo.sh 3          one scene (1-8)
+#   scripts/demo.sh 3          one scene (1-9)
+# Scene 9 needs a trained, sealed model on the target: scripts/guard.sh data, train, ship.
 cd "$(dirname "$0")/.."
 r() { bash scripts/dev.sh run "$1"; }
 banner() { printf '\n\033[1;36m=== %s ===\033[0m\n' "$*"; }
 scene1() { banner "1. QNX 8.0 finds the virtio-crypto PCI device, driver attaches (least privilege)"
   r "[ -f supervise.pid ] && kill \$(cat supervise.pid) 2>/dev/null; slay -f devc-vcrypto >/dev/null 2>&1; sleep 0.5
      uname -a; pci-tool -v 2>/dev/null | grep -i -B1 -A2 1054 | head -8
-     ./vcrypto-supervise.sh -v -U 100:100 > sup.log 2>&1 & sleep 2
+     ./vcrypto-supervise.sh -v -U 100:100 -G 101 > sup.log 2>&1 & sleep 2
      ls -l /dev/vcrypto; pidin -p devc-vcrypto -f anU; cat /dev/vcrypto"; }
 scene2() { banner "2. Correctness: NIST SP 800-38A vectors + device == OpenSSL"
   r "./vctest kat; ./vctest cross 25"; }
@@ -22,7 +23,7 @@ scene5() { banner "5. Status page through read(): interrupt-driven completions, 
 scene6() { banner "6. Hostile clients: malformed requests, session abuse, combine messages, concurrency, fuzzing"
   r "./vcadv malformed | tail -1; ./vcadv session | grep -e S7 -e summary; ./vcadv io | tail -1; ./vccombo 16 65536 | tail -1; ./vccombo 4000 65536 | tail -1; ./vcadv conc 6 150 | tail -3; ./vcadv kill 10 | tail -1; ./vcfuzz 25000 | grep -a -e killed -e PASS -e FAIL -e summary; cat /dev/vcrypto | grep -e sessions -e errors; pidin -p devc-vcrypto -f an"; }
 scene7() { banner "7. Use case: OTA update - authenticate, decrypt on the device, survive two driver crashes, reject tampering"
-  r "[ -f supervise.pid ] || { ./vcrypto-supervise.sh -v -U 100:100 > sup.log 2>&1 & sleep 2; }; : > sup.log
+  r "[ -f supervise.pid ] || { ./vcrypto-supervise.sh -v -U 100:100 -G 101 > sup.log 2>&1 & sleep 2; }; : > sup.log
      dd if=/dev/urandom of=update.img bs=1048576 count=12 2>/dev/null
      ./vcota keygen ota.keys >/dev/null; ./vcota seal ota.keys update.img update.sealed
      VCOTA_FLASH_MS=1500 ./vcota install ota.keys update.sealed installed.img | while read l; do echo \"\$l\"; case \"\$l\" in '4 MiB'*) echo '>>> slay -s SEGV devc-vcrypto'; slay -s SEGV devc-vcrypto;; '8 MiB'*) echo '>>> slay -s KILL devc-vcrypto'; slay -s KILL devc-vcrypto;; esac; done
@@ -44,5 +45,11 @@ scene8() { banner "8. Production start-up: QNX SLM launches, monitors and restar
      (sleep 2; echo '>>> slay -s SEGV devc-vcrypto'; slay -s SEGV devc-vcrypto; sleep 2; echo '>>> slay -s KILL devc-vcrypto'; slay -s KILL devc-vcrypto) &
      ./vcdemo loop 150; sleep 0.5; cat slm.out
      echo '>>> slmctl stop devc-vcrypto  (orderly: sessions destroyed, device reset)'; slm/slmctl 'stop devc-vcrypto'; sleep 1; ls /dev/vcrypto 2>&1
-     slay -f slm >/dev/null 2>&1; sleep 0.5; ./vcrypto-supervise.sh -v -U 100:100 > sup.log 2>&1 & sleep 2"; }
-if [ -n "$1" ]; then "scene$1"; else scene1; scene2; scene3; scene4; scene5; scene6; scene7; scene8; fi
+     slay -f slm >/dev/null 2>&1; sleep 0.5; ./vcrypto-supervise.sh -v -U 100:100 -G 101 > sup.log 2>&1 & sleep 2"; }
+scene9() { banner "9. A learned guard: abuse within the limits is contained, a normal client keeps working"
+  r "./vcguard selftest guard.model | head -2"
+  echo '--- without containment (report only): a new client while 4 hoarders hold the device'
+  bash scripts/guard.sh control 2>&1 | grep -a -E '^>>>|KAT'
+  echo '--- with containment'
+  bash scripts/guard.sh live 2>&1 | grep -a -v -i cygwin | grep -a -v FAST_CWD | grep -a -E '^>>>|KAT|vcabuse|contained|why: normal|^clients|^---|round trips|vcguard +101'; }
+if [ -n "$1" ]; then "scene$1"; else scene1; scene2; scene3; scene4; scene5; scene6; scene7; scene8; scene9; fi

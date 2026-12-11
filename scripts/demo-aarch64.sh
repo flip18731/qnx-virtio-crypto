@@ -29,7 +29,7 @@ t "cd /tmp/vc; export LD_LIBRARY_PATH=/tmp/vc:\$LD_LIBRARY_PATH QCRYPTO_CONF=/tm
 scene1() { banner "1. QNX 8.0 on AArch64: the virtio-crypto device on virtio-mmio, driver attaches (least privilege)"
   t "[ -f supervise.pid ] && kill \$(cat supervise.pid) 2>/dev/null; slay -f devc-vcrypto >/dev/null 2>&1; sleep 0.5; true"
   t "uname -a"
-  t "./vcrypto-supervise.sh -v -U 100:100 -M qemu-virt > sup.log 2>&1 & sleep 3; true"
+  t "./vcrypto-supervise.sh -v -U 100:100 -G 101 -M qemu-virt > sup.log 2>&1 & sleep 3; true"
   t "ls -l /dev/vcrypto; pidin -p devc-vcrypto -f anU; cat /dev/vcrypto"; }
 scene2() { banner "2. Correctness: NIST SP 800-38A vectors + device == OpenSSL"
   t "./vctest kat; ./vctest cross 25"; }
@@ -50,7 +50,7 @@ scene7() { banner "7. Use case: OTA update - authenticate, decrypt on the device
   t "rm -f update.img update.sealed installed.img ota.keys"; }
 if [ -n "$1" ]; then
   # every scene after 1 needs the driver: start it if it is not running yet
-  [ "$1" != 1 ] && t "[ -e /dev/vcrypto ] || { ./vcrypto-supervise.sh -v -U 100:100 -M qemu-virt > sup.log 2>&1 & sleep 3; }; true"
+  [ "$1" != 1 ] && t "[ -e /dev/vcrypto ] || { ./vcrypto-supervise.sh -v -U 100:100 -G 101 -M qemu-virt > sup.log 2>&1 & sleep 3; }; true"
   "scene$1"
 else
   scene1; scene2; scene3; scene4; scene5; scene6; scene7

@@ -9,7 +9,9 @@ BlackBerry's written approval.
 
 Structure: hook first (the crash during an OTA install), then what it is, then proof.
 Scenes 4 and 5 are left out of the video; scenes 7 and 8 show the same things in a stronger
-context. All eight scenes are in `evidence/demo-run.log`.
+context. All nine scenes are in `evidence/demo-run.log`. Scene 9 (vcguard) needs a trained, sealed
+model (`scripts/guard.sh data`, `train`, `ship`); in that run vcdemo lost a race against the
+hoarders and 23 of its 300 round trips failed until they were contained (see docs/AI.md).
 
 | time | scene | on screen | voice-over (short) |
 |---|---|---|---|

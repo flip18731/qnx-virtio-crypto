@@ -32,7 +32,7 @@
 
   <SLM:component name="devc-vcrypto">
     <SLM:command>/usr/sbin/devc-vcrypto</SLM:command>
-    <SLM:args>-d -U 100:100</SLM:args>
+    <SLM:args>-d -U 100:100 -G 101</SLM:args>
     <SLM:depend>pci-ready</SLM:depend>
     <SLM:waitfor wait="pathname" polltime="50:5000">/dev/vcrypto</SLM:waitfor>
     <SLM:repair backoff="1">restart</SLM:repair>

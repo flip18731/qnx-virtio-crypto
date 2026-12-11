@@ -94,9 +94,12 @@ typedef struct {
     uint64_t    ciphers;            /* successful cipher requests */
     uint64_t    bytes;              /* payload bytes of those */
     uint64_t    rejected;           /* requests refused as malformed or not allowed */
-    uint64_t    quota_hits;         /* session creates refused by a quota (EAGAIN) */
+    uint64_t    quota_hits;         /* session creates refused by the client's own quota (EAGAIN) */
     uint64_t    failed;             /* well-formed requests that failed (device / key errors) */
-    uint64_t    throttled;          /* requests refused by the rate limit (also counted in quota_hits) */
+    uint64_t    throttled;          /* consequences of a monitor's limit, kept apart so that a
+                                       limit does not feed the evidence against the client: requests
+                                       refused by the rate limit or by a lowered session quota, and
+                                       uses of a revoked session */
     uint64_t    revoked;            /* sessions taken away when the quota was lowered */
     /* QNX message-passing view: the priority each request arrived at. The
        driver runs a request at its client's priority (priority inheritance),

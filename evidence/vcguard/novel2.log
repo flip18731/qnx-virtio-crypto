@@ -1,0 +1,14 @@
+2176539633 2544 vcguard.model
+                     | vcguard (ensemble) | its parts:  |                    | 3 hand-written     | baseline:          | rule:
+program      windows |                    | autoencoder | Mahalanobis        | rules              | max-|z|            | errors>50%
+ab-idle           20 |    0%     0 of 1    |          0% |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |         0%
+vcdemo           102 |    0%     0 of 3    |          0% |    0%     0 of 3    |    0%     0 of 3    |    0%     0 of 3    |         0%
+vctest             5 |    0%     0 of 1    |          0% |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |         0%
+ab-forkchurn      21 |   80%    12 of 14   |         80% |   14%     0 of 14   |   61%    12 of 14   |    0%     0 of 14   |         0%
+ab-mimic          11 |    0%     0 of 1    |          0% |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |         0%
+ab-cipherchurn      11 |    0%     0 of 1    |          0% |    0%     0 of 1    |    0%     0 of 1    |    0%     0 of 1    |         0%
+x%: share of the program's windows flagged; a of b: processes contained under the evidence
+rule of vcguard run -k 2 (+1 per anomalous window, -0.5 per normal one, per process and per
+program; a program at 4 is a suspect, and its new processes are contained when they first
+appear), applied to each detector alike. All thresholds: 1.5 x the highest score on calibration
+processes the models never trained on. No attack was used for training or thresholds.

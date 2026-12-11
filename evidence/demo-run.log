@@ -5,9 +5,9 @@ B000:D05:F00 @ idx 7
 	vid/did: 1af4/1054
 		Red Hat, Inc., Virtio 1.0 crypto
 	class/subclass/reg: 00/ff/00
-crw-rw----  1 100 100 0,   1 2026-12-10 20:34 /dev/vcrypto
+crw-rw----  1 100 100 0,   1 2026-12-11 00:10 /dev/vcrypto
      pid name                                                                                    uid 
-19582999 ./devc-vcrypto                                                                          100 
+56053783 ./devc-vcrypto                                                                          100 
 devc-vcrypto: virtio-crypto driver for QNX OS 8.0
 pci            : B0:D5:F0 (1af4:1054) irq 10
 device status  : ready
@@ -18,8 +18,10 @@ sessions open  : 0
 requests       : 0
 bytes          : 0
 errors         : 0
-interrupts     : 255
+interrupts     : 254
 completions    : 0 by spin-poll, 256 after sleep
+clients        : 2 tracked, 0 limited by a monitor, 0 untracked opens
+monitor        : none
 uptime         : 2 s
 
 === 2. Correctness: NIST SP 800-38A vectors + device == OpenSSL ===
@@ -46,21 +48,21 @@ tag "hw" -> plugin vcrypto, tag "sw" -> plugin openssl-3
 [PASS] aes-128-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-128-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-128-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-[PASS] aes-128-cbc in place, chunk=1509   hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+[PASS] aes-128-cbc in place, chunk=12618  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
 [PASS] aes-192-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-192-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-192-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-[PASS] aes-192-cbc in place, chunk=19990  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+[PASS] aes-192-cbc in place, chunk=14293  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
 [PASS] aes-256-cbc padding=none    hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-256-cbc padding=pkcs7   hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
 [PASS] aes-256-cbc padding=iso7816 hw(encrypt) == sw(encrypt), hw(decrypt(sw)) == plaintext
-[PASS] aes-256-cbc in place, chunk=28650  hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
+[PASS] aes-256-cbc in place, chunk=9502   hw(encrypt) == sw(encrypt), hw(decrypt) == plaintext
 
 === 4. Driver crashes twice under load - the app never notices ===
 round trip   50: ok (0 failed so far)
 >>> slay -s SEGV devc-vcrypto
-round trip  100: ok (0 failed so far)
 >>> slay -s KILL devc-vcrypto
+round trip  100: ok (0 failed so far)
 round trip  150: ok (0 failed so far)
 round trip  200: ok (0 failed so far)
 200 round trips, 0 failed
@@ -69,7 +71,7 @@ devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
 vcrypto-supervise: devc-vcrypto exited (status 137), restart #2
 devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
      pid name                                                                             
-19836950 ./devc-vcrypto                                                                   
+56307734 ./devc-vcrypto                                                                   
 
 === 5. Status page through read(): interrupt-driven completions, no busy-waiting ===
 devc-vcrypto: virtio-crypto driver for QNX OS 8.0
@@ -79,12 +81,14 @@ services       : 0x7 (cipher)
 cipher algos   : aes-cbc 
 max key / req  : 64 bytes / 1048576 bytes
 sessions open  : 0
-requests       : 1302
-bytes          : 4134912
+requests       : 1422
+bytes          : 4207520
 errors         : 0
-interrupts     : 1980
-completions    : 0 by spin-poll, 1982 after sleep
-uptime         : 5 s
+interrupts     : 2111
+completions    : 0 by spin-poll, 2136 after sleep
+clients        : 3 tracked, 0 limited by a monitor, 0 untracked opens
+monitor        : none
+uptime         : 6 s
 
 === 6. Hostile clients: malformed requests, session abuse, combine messages, concurrency, fuzzing ===
 summary: 54 pass, 0 fail
@@ -101,14 +105,14 @@ summary: 3 pass, 0 fail
 summary: 1 pass, 0 fail
 [PASS] F1 no fuzzer process hung or crashed: 0 of 4
 [PASS] F2 every oracle request during fuzzing == OpenSSL: 0 processes saw a wrong result
-[PASS] F3 driver never restarted: pid before 19836950, after 19836950
+[PASS] F3 driver never restarted: pid before 56307734, after 56307734
 [PASS] F4 device sessions back to baseline: before 0, after 0
 [PASS] F5 driver still correct after fuzzing: 0 of 20 requests wrong
-summary: 5 pass, 0 fail (100000 messages in total, seed 1796934903)
+summary: 5 pass, 0 fail (100000 messages in total, seed 1796947848)
 sessions open  : 0
 errors         : 0
      pid name                                                                             
-19836950 ./devc-vcrypto                                                                   
+56307734 ./devc-vcrypto                                                                   
 
 === 7. Use case: OTA update - authenticate, decrypt on the device, survive two driver crashes, reject tampering ===
 sealed update.img -> update.sealed: 12582912 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
@@ -127,32 +131,77 @@ vcrypto-supervise: devc-vcrypto exited (status 139), restart #3
 devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
 vcrypto-supervise: devc-vcrypto exited (status 137), restart #4
 devc-vcrypto: reclaimed 1 stale device session(s) of a previous instance
-2e2a8a1abc5d0bedf821ba1c94434934c82bb9d74776e83d2c4526210f78e14a  update.img
-2e2a8a1abc5d0bedf821ba1c94434934c82bb9d74776e83d2c4526210f78e14a  installed.img
+348080e5c9dd7016aeffd1ad7e665751447e6cfa0ae8404010770d63077f9670  update.img
+348080e5c9dd7016aeffd1ad7e665751447e6cfa0ae8404010770d63077f9670  installed.img
 >>> flip one byte of the sealed image
 REJECTED: authentication failed, the image was modified. Nothing was written.
 ls: tampered.img*: No such file or directory
 
 === 8. Production start-up: QNX SLM launches, monitors and restarts the driver ===
-rm: supervise.pid: No such file or directory
   <SLM:component name="devc-vcrypto">
     <SLM:command>/tmp/vc/devc-vcrypto</SLM:command>
-    <SLM:args>-d -U 100:100</SLM:args>
+    <SLM:args>-d -U 100:100 -G 101</SLM:args>
     <SLM:depend>pci-ready</SLM:depend>
     <SLM:waitfor wait="pathname" polltime="50:5000">/dev/vcrypto</SLM:waitfor>
     <SLM:repair backoff="1">restart</SLM:repair>
     <SLM:stop stop="signal" timeout="3000">SIGTERM</SLM:stop>
   </SLM:component>
-crw-rw----  1 100 100 0,   1 2026-12-10 20:37 /dev/vcrypto
+crw-rw----  1 100 100 0,   1 2026-12-11 00:14 /dev/vcrypto
      pid name                                                                                    uid 
-20676631 tmp/vc/devc-vcrypto                                                                     100 
+57147415 tmp/vc/devc-vcrypto                                                                     100 
 round trip   50: ok (0 failed so far)
 >>> slay -s SEGV devc-vcrypto
 >>> slay -s KILL devc-vcrypto
 round trip  100: ok (0 failed so far)
 round trip  150: ok (0 failed so far)
 150 round trips, 0 failed
-slm: Component 'devc-vcrypto' (pid 20676631) terminated by uncaught signal 11
-slm: Component 'devc-vcrypto' (pid 20725783) terminated by uncaught signal 9
+slm: Component 'devc-vcrypto' (pid 57147415) terminated by uncaught signal 11
+slm: Component 'devc-vcrypto' (pid 57196567) terminated by uncaught signal 9
 >>> slmctl stop devc-vcrypto  (orderly: sessions destroyed, device reset)
 ls: /dev/vcrypto: No such file or directory
+
+=== 9. A learned guard: abuse within the limits is contained, a normal client keeps working ===
+[PASS] canaries: 64 sessions held 19.7x, rejected burst 53.7x, churn without cipher work 4.2x the threshold
+[PASS] selftest: non-finite and out-of-range inputs score finite (autoencoder <= bound 264.4) and are
+--- without containment (report only): a new client while 4 hoarders hold the device
+>>> a new client starts while the hoarders hold the device
+KAT: 2 failed
+--- with containment
+vcabuse churn: done, 331 request(s) refused by a quota or rate limit
+vcabuse hoard: pid 57806875 holds 64 session(s), then refused
+vcabuse hoard: pid 57806876 holds 64 session(s), then refused
+vcabuse hoard: pid 57806877 holds 64 session(s), then refused
+vcabuse hoard: pid 57806878 holds 64 session(s), then refused
+>>> a new client starts while the hoarders hold the device
+KAT: 0 failed
+clients        : 9 tracked, 4 limited by a monitor, 0 untracked opens
+vcabuse hoard: done, 16 request(s) refused by a quota or rate limit
+--- the guard runs as uid 101, not root
+57745430 ./vcguard                                                                               101 
+--- vcguard
+         why: normal if usual: ciphers 0.0x usual, request-size 0 (usual 1.94e+03)
+vcguard: pid 57774105 (ab-churn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+         why: normal at ciphers 0.2x usual (now 0.0x)
+         why: normal at ciphers 0.2x usual (now 0.0x)
+         why: normal at ciphers 0.2x usual (now 0.0x)
+vcguard: pid 57774105 (ab-churn) contained, level 2: 5 requests/s (enforced by the driver, other clients unaffected)
+         why: normal at ciphers 0.2x usual (now 0.0x)
+         why: normal at ciphers 0.2x usual (now 0.0x)
+         why: normal at ciphers 0.2x usual (now 0.0x)
+         why: normal at ciphers 0.2x usual (now 0.0x)
+         why: normal at ciphers 0.2x usual (now 0.0x)
+         why: normal if usual: abandoned 1 (usual 0), ciphers 0.0x usual
+         why: normal at ciphers 0.1x usual (now 0.0x)
+         why: normal at sessions-held 8.804 (now 64)
+vcguard: pid 57806875 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+         why: normal at sessions-held 8.804 (now 64)
+vcguard: pid 57806876 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+         why: normal at sessions-held 8.804 (now 64)
+vcguard: pid 57806877 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+         why: normal at sessions-held 8.804 (now 64)
+vcguard: pid 57806878 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+         why: normal if usual: rejected 1 (usual 0), error-ratio 0.5 (usual 0)
+         why: normal if usual: rejected 1 (usual 0), error-ratio 0.3333 (usual 0)
+vcguard: pid 57827354 (grep) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+--- vcdemo (normal client)
+300 round trips, 23 failed

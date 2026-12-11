@@ -1,0 +1,10 @@
+--- priorities of ab-churn before
+     pid tid thread name          prio 
+53608472   1 1                     30r 
+--- after
+     pid tid thread name          prio 
+53608472   1 1                      8r 
+--- vcguard
+vcguard: pid 53608472 (ab-churn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: pid 53608472 (ab-churn) contained, level 2: 5 requests/s (enforced by the driver, other clients unaffected)
+vcguard: pid 53608472 (ab-churn) thread 1 demoted to priority 8

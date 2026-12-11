@@ -51,10 +51,14 @@ typedef struct {
     uint64_t        last_use;
     double          tokens;         /* rate limit: token bucket */
     uint64_t        refill_ns;
+#define GONE_IDS 64             /* a revocation takes at most 63 sessions from one client */
+    uint64_t        gone[GONE_IDS]; /* session ids a monitor revoked (ring): using one again is */
+    unsigned        ngone;          /* a consequence of the limit; any other unknown id is not */
 } client_t;
 static client_t g_cli[VCRYPTO_MAX_CLIENTS];
 /* clients that find no free slot share this one: they are not invisible, and
-   one quota and one rate limit cover all of them */
+   one session quota (OVERFLOW_SESSIONS in total, kept under pid -1) and one
+   rate limit cover all of them together */
 #define OVERFLOW_SESSIONS 4
 static client_t g_over = { .s = { .pid = -1, .flags = VCRYPTO_CLIENT_OVERFLOW, .session_limit = OVERFLOW_SESSIONS } };
 static uint32_t g_cli_seq, g_untracked;
@@ -117,6 +121,8 @@ static client_t *client_get(pid_t pid)
         client_t *x = &g_cli[i];
         if (x->s.pid == 0) { best = x; break; }
         if (x->s.open_fds) continue;
+        /* a limited process that closed its descriptors must not come back unlimited */
+        if ((x->s.flags & VCRYPTO_CLIENT_LIMITED) && (kill(x->s.pid, 0) == 0 || errno != ESRCH)) continue;
         /* least recently used, and a slot that carries a limit only as a last resort */
         if (best == NULL ||
             (best->s.flags & VCRYPTO_CLIENT_LIMITED) > (x->s.flags & VCRYPTO_CLIENT_LIMITED) ||
@@ -150,26 +156,33 @@ static int rate_ok(client_t *c)
     if (c->tokens > rate) c->tokens = rate;
     c->refill_ns = now;
     if (c->tokens >= 1.0) { c->tokens -= 1.0; return 1; }
-    c->s.throttled++;
-    c->s.quota_hits++;
+    c->s.throttled++;                  /* not a quota hit: the monitor's own limit at work */
     return 0;
 }
 
-/* the session quota in force for a client right now */
+/* has the monitor that used to poll gone silent? (evaluated whenever it matters:
+   status page, telemetry, every session create) */
+static int monitor_lost(void)
+{
+    if (!g_monitor_seen) return 0;
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    int lost = now.tv_sec - g_monitor_last.tv_sec > MONITOR_GRACE_S;
+    if (lost != g_monitor_lost) {
+        g_monitor_lost = lost;
+        if (lost && g_failsafe) log_info("monitor silent for %d s: fail-safe quota %u in force", MONITOR_GRACE_S, g_failsafe);
+        else if (lost) log_info("monitor silent for %d s (no fail-safe quota configured)", MONITOR_GRACE_S);
+        else log_info("monitor back%s", g_failsafe ? ": fail-safe quota lifted" : "");
+    }
+    return lost;
+}
+
+/* the session quota in force for a client right now; the fail-safe quota
+   applies to new sessions, sessions already held are left alone */
 static unsigned session_limit(const client_t *c)
 {
     unsigned lim = c ? c->s.session_limit : MAX_SESSIONS_PER_PROC;
-    if (g_failsafe && g_monitor_seen) {
-        struct timespec now;
-        clock_gettime(CLOCK_MONOTONIC, &now);
-        int lost = now.tv_sec - g_monitor_last.tv_sec > MONITOR_GRACE_S;
-        if (lost != g_monitor_lost) {
-            g_monitor_lost = lost;
-            if (lost) log_info("monitor silent for %d s: fail-safe quota %u in force", MONITOR_GRACE_S, g_failsafe);
-            else log_info("monitor back: fail-safe quota lifted");
-        }
-        if (lost && lim > g_failsafe) lim = g_failsafe;
-    }
+    if (g_failsafe && monitor_lost() && lim > g_failsafe) lim = g_failsafe;
     return lim;
 }
 
@@ -178,7 +191,7 @@ static vc_ocb_t *g_ocbs;            /* list of open OCBs */
 static void ocb_drop_session(vc_ocb_t *ocb, unsigned i)
 {
     ocb->nsess--;
-    quota_put(ocb->pid, 1);
+    quota_put(ocb->cli == &g_over ? -1 : ocb->pid, 1);
     ocb->sid[i] = ocb->sid[ocb->nsess];
     ocb->algo[i] = ocb->algo[ocb->nsess];
     ocb->op[i] = ocb->op[ocb->nsess];
@@ -193,6 +206,7 @@ static unsigned revoke(pid_t pid, unsigned keep)
         while (o->nsess && *q > keep) {
             int rc = vcrypto_hw_destroy_session(&g_dev, o->sid[0]);
             if (rc != EOK && rc != ENOENT) return n;    /* device trouble: stop here */
+            if (o->cli) o->cli->gone[o->cli->ngone++ % GONE_IDS] = o->sid[0];
             ocb_drop_session(o, 0);
             n++;
         }
@@ -218,13 +232,18 @@ static void note_msg(client_t *c, const resmgr_context_t *ctp)
 /* set by the request handler when an EAGAIN was the device's doing (all
    device sessions taken by others), so that it is not held against the client */
 static int g_starved;
+/* set when an EAGAIN came from a quota a monitor (or the fail-safe) lowered,
+   or an ENOENT from a session id a monitor revoked: a consequence of the
+   limit, not new evidence against the client */
+static int g_enforced;
 
 static void client_error(client_t *c, int rc)
 {
-    int starved = g_starved;
-    g_starved = 0;
+    int starved = g_starved, enforced = g_enforced;
+    g_starved = g_enforced = 0;
     if (c == NULL) return;
     if (rc == EAGAIN && starved) c->s.starved++;
+    else if ((rc == EAGAIN || rc == ENOENT) && enforced) c->s.throttled++;
     else if (rc == EAGAIN) c->s.quota_hits++;
     else if (rc == EINVAL || rc == ENOENT || rc == EBADF || rc == ENOSYS || rc == EMSGSIZE ||
              rc == EPERM || rc == ESRCH) c->s.rejected++;
@@ -266,7 +285,7 @@ static void ocb_free(IOFUNC_OCB_T *o)
     for (unsigned i = 0; i < ocb->nsess; i++) {
         vcrypto_hw_destroy_session(&g_dev, ocb->sid[i]);
     }
-    quota_put(ocb->pid, ocb->nsess);
+    quota_put(ocb->cli == &g_over ? -1 : ocb->pid, ocb->nsess);
     ocb->cli->s.abandoned += ocb->nsess;
     if (--ocb->cli->s.open_fds == 0) ocb->cli->s.flags &= ~VCRYPTO_CLIENT_OPEN;
     if (ocb->prev) ((vc_ocb_t *)ocb->prev)->next = ocb->next;
@@ -280,6 +299,15 @@ static void ocb_free(IOFUNC_OCB_T *o)
 
 static iofunc_funcs_t ocb_funcs = { .nfuncs = _IOFUNC_NFUNCS, .ocb_calloc = ocb_calloc, .ocb_free = ocb_free };
 static iofunc_mount_t mountpoint = { .funcs = &ocb_funcs };
+
+/* an unknown session id: one a monitor revoked from this client, or not? */
+static void note_unknown_sid(const vc_ocb_t *ocb, uint64_t sid)
+{
+    const client_t *c = ocb->cli;
+    for (unsigned i = 0; c && i < GONE_IDS && i < c->ngone; i++) {
+        if (c->gone[i] == sid) { g_enforced = 1; return; }
+    }
+}
 
 static int find_session(vc_ocb_t *ocb, uint64_t sid)
 {
@@ -317,10 +345,13 @@ static int status_text(char *buf, size_t n)
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
     unsigned ntracked = 0, nlimited = 0;
+    int lost = monitor_lost();
     for (unsigned i = 0; i < VCRYPTO_MAX_CLIENTS; i++) {
         if (g_cli[i].s.pid == 0) continue;
         ntracked++;
-        if (g_cli[i].s.flags & VCRYPTO_CLIENT_LIMITED) nlimited++;
+        /* a limit counts while its process lives (its slot is kept until then) */
+        if ((g_cli[i].s.flags & VCRYPTO_CLIENT_LIMITED) &&
+            (g_cli[i].s.open_fds || kill(g_cli[i].s.pid, 0) == 0 || errno != ESRCH)) nlimited++;
     }
     pthread_mutex_lock(&g_dev.lock);
     int len = snprintf(buf, n,
@@ -347,7 +378,7 @@ static int status_text(char *buf, size_t n)
         (unsigned long long)g_dev.bytes, (unsigned long long)g_dev.errors,
         (unsigned long long)g_dev.irq_count,
         (unsigned long long)g_dev.polled, (unsigned long long)g_dev.waited, ntracked, nlimited, g_untracked,
-        !g_monitor_seen ? "none" : (g_monitor_lost ? "LOST (fail-safe quota in force)" : "polling"),
+        !g_monitor_seen ? "none" : (!lost ? "polling" : g_failsafe ? "LOST (fail-safe quota in force)" : "LOST"),
         (long)(now.tv_sec - g_start.tv_sec));
     pthread_mutex_unlock(&g_dev.lock);
     return len;
@@ -426,9 +457,16 @@ static int devctl_handler(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
     case DCMD_VCRYPTO_SESSION_CREATE: {
         if (inlen < sizeof(vcrypto_session_t)) return EINVAL;
         if (ocb->nsess >= MAX_SESSIONS_PER_OCB) return EAGAIN;
-        unsigned *q = quota(ocb->pid, 1);
+        unsigned *q = quota(ocb->cli == &g_over ? -1 : ocb->pid, 1);    /* overflow: one shared quota */
         unsigned limit = session_limit(ocb->cli);
-        if (q == NULL || *q >= limit) return EAGAIN;
+        if (q == NULL || *q >= limit) {
+            /* the quota table is full: the device's doing, like a full device */
+            if (q == NULL) g_starved = 1;
+            /* a quota a monitor or the fail-safe lowered (the overflow slot's own
+               quota of OVERFLOW_SESSIONS is not a consequence of a limit) */
+            else if (limit < (ocb->cli == &g_over ? OVERFLOW_SESSIONS : MAX_SESSIONS_PER_PROC)) g_enforced = 1;
+            return EAGAIN;
+        }
         vcrypto_session_t s;
         memcpy(&s, data, sizeof(s));
         memset(data, 0, sizeof(s));
@@ -453,7 +491,7 @@ static int devctl_handler(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
         uint64_t sid;
         memcpy(&sid, data, sizeof(sid));
         int i = find_session(ocb, sid);
-        if (i < 0) return ENOENT;   /* a client can only destroy its own sessions */
+        if (i < 0) { note_unknown_sid(ocb, sid); return ENOENT; }  /* only its own sessions */
         rc = vcrypto_hw_destroy_session(&g_dev, sid);
         if (rc != EOK && rc != ENOENT) return rc;   /* keep it: ocb_free retries */
         ocb_drop_session(ocb, (unsigned)i);
@@ -469,7 +507,7 @@ static int devctl_handler(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
             return EINVAL;
         }
         int i = find_session(ocb, h->session_id);
-        if (i < 0) return ENOENT;
+        if (i < 0) { note_unknown_sid(ocb, h->session_id); return ENOENT; }
         /* the IV must be explicit: an empty IV would make the device continue
            from the session's internal chaining state */
         uint32_t algo = ocb->algo[i];
@@ -514,7 +552,7 @@ static int devctl_handler(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
             e->sessions = q ? *q : 0;
         }
         out.untracked = g_untracked;
-        out.monitor_lost = (uint32_t)g_monitor_lost;
+        out.monitor_lost = (uint32_t)monitor_lost();
         size_t n = sizeof(out);
         memset(&msg->o, 0, sizeof(msg->o));
         msg->o.nbytes = (uint32_t)n;
@@ -543,7 +581,7 @@ static int devctl_handler(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
             uint32_t r = l.max_rate < VCRYPTO_RATE_FLOOR ? VCRYPTO_RATE_FLOOR : l.max_rate;
             if (c->s.rate_limit == 0 || r < c->s.rate_limit) {
                 c->s.rate_limit = r;
-                c->tokens = r;
+                c->tokens = 1.0;           /* no burst saved up: the limit bites at once */
                 c->refill_ns = now_ns();
                 c->s.flags |= VCRYPTO_CLIENT_LIMITED;
                 log_info("monitor limited pid %d to %u request(s)/s", (int)l.pid, (unsigned)r);
@@ -590,10 +628,9 @@ static int devctl_checked(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
 static int io_open(resmgr_context_t *ctp, io_open_t *msg, RESMGR_HANDLE_T *handle, void *extra)
 {
     client_t *c = client_find(ctp->info.pid);
-    if (c && c->s.rate_limit) {
-        note_msg(c, ctp);
-        if (!rate_ok(c)) return EAGAIN;
-    }
+    /* not counted as a message: the features must mean the same before and
+       after a limit (rate_ok counts a refusal as throttled) */
+    if (c && c->s.rate_limit && !rate_ok(c)) return EAGAIN;
     return iofunc_open_default(ctp, msg, handle, extra);
 }
 
@@ -640,7 +677,7 @@ static int drop_privileges(int set_ids, uid_t uid, gid_t gid)
                              PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_SETGID,
                              deny | PROCMGR_AID_EOL);
     if (rc != EOK) return rc;
-    if (set_ids && (setgid(gid) == -1 || setuid(uid) == -1)) return errno;
+    if (set_ids && (setgroups(0, NULL) == -1 || setgid(gid) == -1 || setuid(uid) == -1)) return errno;
     return procmgr_ability(0, deny | PROCMGR_AID_SETUID, deny | PROCMGR_AID_SETGID, PROCMGR_AID_EOL);
 }
 

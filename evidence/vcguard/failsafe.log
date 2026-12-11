@@ -1,0 +1,12 @@
+clients        : 2 tracked, 0 limited by a monitor, 0 untracked opens
+monitor        : polling
+>>> guard killed
+clients        : 3 tracked, 0 limited by a monitor, 0 untracked opens
+monitor        : LOST (fail-safe quota in force)
+vcabuse hoard: pid 54718492 holds 2 session(s), then refused
+vcabuse hoard: done, 16 request(s) refused by a quota or rate limit
+>>> guard back
+clients        : 9 tracked, 0 limited by a monitor, 0 untracked opens
+monitor        : polling
+vcabuse hoard: pid 54771741 holds 64 session(s), then refused
+vcabuse hoard: done, 16 request(s) refused by a quota or rate limit

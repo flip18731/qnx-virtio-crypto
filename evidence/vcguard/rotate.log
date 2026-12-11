@@ -1,0 +1,18 @@
+>>> without containment (report only)
+vcabuse forkchurn: 29 processes
+vcabuse forkchurn: done, 0 request(s) refused by a quota or rate limit
+>>> with vcguard
+vcabuse forkchurn: 26 processes
+vcabuse forkchurn: done, 4376 request(s) refused by a quota or rate limit
+clients        : 32 tracked, 0 limited by a monitor, 0 untracked opens
+--- vcguard (first lines)
+vcguard: pid 54112282 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: new pid 54128666 of ab-forkchurn, a suspect program (evidence 5.0 over its processes)
+vcguard: pid 54128666 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: pid 54124570 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: new pid 54132762 of ab-forkchurn, a suspect program (evidence 7.0 over its processes)
+vcguard: pid 54132762 (ab-forkchurn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+--- ab-forkchurn processes contained:
+24
+--- ab-idle (legitimate) contained?
+0

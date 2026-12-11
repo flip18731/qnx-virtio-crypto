@@ -1,0 +1,9 @@
+clients        : 3 tracked, 1 limited by a monitor, 0 untracked opens
+>>> slay devc-vcrypto (the supervisor starts a fresh instance)
+clients        : 3 tracked, 1 limited by a monitor, 0 untracked opens
+--- vcguard
+vcguard: pid 55222296 (ab-churn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: pid 55222296 (ab-churn) contained, level 2: 5 requests/s (enforced by the driver, other clients unaffected)
+vcguard: driver restarted, limits of pid 55222296 (ab-churn) restored
+vcguard: pid 55222296 (ab-churn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: pid 55222296 (ab-churn) contained, level 2: 5 requests/s (enforced by the driver, other clients unaffected)

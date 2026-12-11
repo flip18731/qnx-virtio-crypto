@@ -94,6 +94,38 @@ emulator, not crypto hardware.
 | **Device memory safety** | On shutdown the device is reset and bus mastering is turned off before memory is freed.<br><br>After a hard crash (SIGKILL) the device may still hold ring addresses. QEMU completes requests synchronously, but on real hardware this window should be closed with the SMMU (`smmuman`); see Roadmap. |
 | **Device timeout** | If the device does not complete a request within `-t` ms (default 5000), the ring state is unknown and a late DMA could corrupt the next request. The driver therefore exits rather than guess. The supervisor starts a fresh instance that resets the device, and clients reconnect. |
 
+## Learned abuse guard (vcguard)
+
+Quotas stop a client from taking *too much*. They do not stop abuse *within* the limits:
+session churn, four processes that each take 64 sessions until the device is full, probing
+session ids. `vcguard` is a separate process that learns what normal use of
+`/dev/vcrypto` looks like from per-client counters the driver exports
+(`DCMD_VCRYPTO_CLIENTS`). When one client stops looking normal, vcguard asks the driver to
+**tighten** that client's limits (`DCMD_VCRYPTO_CLIENT_LIMIT`). The driver never loosens a
+limit, so the learned part can only ever take privileges away.
+
+- **Model:** a one-class ensemble of a small autoencoder (339 parameters) and a Mahalanobis
+  distance, trained on the QNX target in plain C from normal traffic only, with thresholds
+  calibrated on processes the model never saw.
+- **Result** on a held-out recording, 5 seeds: every churn, squat, scan, descriptor-abuse and
+  hoarding process contained, no normal process contained. Of six attacks written *after*
+  the model was frozen, four are contained, including one that forks a new process per
+  burst; the two missed behave like legitimate use. Churn-type attacks are odd only in the *combination* of features, so a per-feature
+  outlier test (max-|z|) misses all of them; three hand-written rules miss descriptor abuse,
+  a slow id scan and a session leak. Only the learned model catches both kinds.
+- **Live:** while four hoarders hold the device, a new client fails without containment
+  (KAT: 2 failed) and succeeds with it (0 failed). The guard runs as uid 101, not root.
+- **Honest limits:** on this data the Mahalanobis part carries most of the detection; a
+  legitimate application left out of training gets limited; a client that behaves exactly
+  like a legitimate one, or abuses its *priority* at normal volume, is not detected.
+- **Safety contract:** tighten-only, floors, bounded branch-free inference, fail-closed on bad
+  input, canaries, model sealed with `vcota` and installed through the device, rollback
+  refused, least privilege, limits restored after a driver restart, optional fail-safe
+  quota when the guard dies (`-F`).
+
+Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
+[docs/MODEL_CARD.md](docs/MODEL_CARD.md).
+
 ## Real-time behaviour
 
 - **Priorities.** The dispatch thread runs at the priority of the client it serves, because priority
@@ -144,7 +176,9 @@ On the target, by hand:
 
 ```sh
 cd /tmp/vc
-./devc-vcrypto -U 100:100          # daemonizes; -d foreground, -v verbose, see -h
+./devc-vcrypto -U 100:100 -G 101   # daemonizes; -d foreground, -v verbose, see -h
+                                   # -G: uid that may read telemetry and set limits (vcguard)
+                                   # -F n: fail-safe session quota while no monitor polls
 cat /dev/vcrypto                   # status page
 ./vctest kat
 ./vctest cross 25
@@ -197,19 +231,25 @@ virtio-mmio transport (`devc-vcrypto -M qemu-virt`). Demo scenes 1–7 and the f
 | `tools/vctest.c` | KAT and OpenSSL cross-check directly against `/dev/vcrypto` (plus a local-only benchmark) |
 | `tools/vcdemo.c` | qcrypto-only application: hw/sw equivalence, in-place, crash loop (plus a local-only benchmark) |
 | `tools/vcota.c` | OTA update use case: seal (encrypt-then-MAC), verify, decrypt on the device, atomic install |
-| `tests/` | adversarial regression tests (`vcadv`, `vccombo`) and the message fuzzer (`vcfuzz`) |
+| `tools/vcguard.c` | learned abuse guard: record, train, eval, run, selftest |
+| `tests/` | adversarial regression tests (`vcadv`, `vccombo`), the message fuzzer (`vcfuzz`) and the abuse generator (`vcabuse`) |
 | `config/` | SLM configuration and the mkqnximage option `--vcrypto` |
 | `scripts/` | build/deploy loop, QEMU launchers, restart supervisor, scripted demo |
 | `docs/SAFETY.md` | failure modes, detection, reaction, evidence |
+| `docs/AI.md`, `docs/MODEL_CARD.md` | vcguard: design, results, limits, safety contract |
 | `docs/DEMO.md` | video script |
 | `docs/DEVPOST.md` | submission text, with a "for judges" evidence table |
-| `evidence/` | log of the demo run that backs the results above |
+| `evidence/` | logs of the demo, fuzz, AArch64 and vcguard runs that back the results above |
 
 ## Limitations
 
 - Developed and tested only under QEMU (TCG), with no physical virtio-crypto hardware. The
   QEMU builtin backend offers AES-CBC only, so the ECB/CTR/XTS paths are untested against a
   device.
+- vcguard was trained and evaluated on a small recording of this project's own clients and
+  of attacks written for it, on x86_64 under QEMU. A deployment trains on its own normal traffic.
+  Limits it sets last until the client process exits; a legitimate application missing from
+  the training data can be limited.
 - One request in flight per device. Multiple queues and batching are the obvious next step.
 - INTx only; MSI-X is not used.
 - Cipher service only. Hash, MAC and AEAD (e.g. AES-GCM for TLS) are in the virtio-crypto spec
