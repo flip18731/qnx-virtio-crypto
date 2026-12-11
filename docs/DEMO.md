@@ -40,3 +40,11 @@ bash scripts/demo.sh N | while IFS= read -r l; do printf '%s\t%s\n' "$EPOCHREALT
 Scenes 4 (crash recovery without SLM) and 5 (real-time: interrupt counters and priority
 inheritance, `vcadv prio`) are not in the video; their output is in
 [`evidence/demo-run.log`](../evidence/demo-run.log), together with all other scenes.
+
+Scene 10 (two ECUs, `scripts/demo-ecu.sh run` after `scripts/start-ecu-pair.ps1` and
+`scripts/demo-ecu.sh setup`) was added after the video was rendered and is not in it yet. Its
+output is in [`evidence/ecu-run.log`](../evidence/ecu-run.log). To record it for the video:
+
+```sh
+bash scripts/demo-ecu.sh run | while IFS= read -r l; do printf '%s\t%s\n' "$EPOCHREALTIME" "$l"; done > video/rec/scene10.tsv
+```

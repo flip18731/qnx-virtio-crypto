@@ -19,6 +19,11 @@ it crashes inside a monolithic kernel, the whole system goes down.
   up the device, and the application keeps running with correct output. Scene 7 of the demo
   installs an encrypted, authenticated update while the driver is killed twice; the installed
   image is bit-exact.
+- **A visible use case: two ECUs, one bus.** Two QNX guests, each with its own virtio-crypto
+  device, exchange SecOC-style speed and brake frames. Every frame carries an AES-CMAC that each
+  ECU computes on its own device (composed from the device's AES-CBC). An attacker on the bus
+  without the key forges, flips bits and replays: all rejected. The drivers on both ECUs are
+  killed while frames flow: 120/120 genuine frames accepted, 0 wrong verdicts (scene 10).
 - **Clients are untrusted**: 86 hostile-client checks and 1,000,000 fuzzed messages, with no crash.
 
 **How.** A user-space resource manager (`/dev/vcrypto`) built from the QNX SDP 8.0 driver
@@ -44,6 +49,7 @@ It is a working building block, not a production automotive service:
 | Survives driver crashes | `SIGSEGV` + `SIGKILL` under load: 200/200 round trips correct | scene 4 |
 | Real-time behaviour | Completions are woken by interrupt (the status page counts how each was found); priority inheritance measured: a client at priority 30 is served by a driver thread at 30, one at 7 at 7 | scene 5 (`vcadv prio`) |
 | Real use case | OTA image authenticated, decrypted on the device, installed across two driver crashes; same SHA-256; tampered copy rejected, nothing written | scene 7 |
+| Secured messages, two ECUs | Two QEMU guests on a UDP link: 120/120 genuine frames accepted, 4/4 attacks rejected (forged, wrong key, bit flip, replay), 0 wrong verdicts while the drivers on both ECUs are killed three times. AES-CMAC on the device matches the RFC 4493 vectors and OpenSSL (1000/1000) | [`evidence/ecu-run.log`](evidence/ecu-run.log), scene 10 |
 | Production start-up | QNX SLM starts, restarts (150/150 correct) and stops the driver | scene 8, [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml) |
 | Hostile clients | 86 adversarial checks; 1 000 000 fuzzed messages: 0 crashes, 0 hangs, 0 leaked device sessions, all oracle checks correct | scene 6, [`evidence/fuzz-run.log`](evidence/fuzz-run.log) |
 | Two architectures | Same source on aarch64le (QEMU `virt`) over a new virtio-mmio transport | [`evidence/aarch64-run.log`](evidence/aarch64-run.log), [docs/AARCH64.md](docs/AARCH64.md) |
@@ -113,7 +119,7 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
 |---|---|
 | **Technological implementation** | <ul><li>A complete driver: virtio 1.x modern PCI and virtio-mmio transports, split virtqueues, DMA bounce buffer, interrupt thread, session management, start-up reclaim after a crash.</li><li>A qcrypto plugin with transparent reconnect.</li><li>86 adversarial checks and a 1 000 000-message fuzzer with an OpenSSL oracle.</li><li>Evidence: [`evidence/`](evidence/), [code tour](#code-tour).</li></ul> |
 | **Design** | <ul><li>For the integrator: one config line, a plain-text status page (`cat /dev/vcrypto`), an SLM configuration and a `mkqnximage` option.</li><li>A strict process boundary: the plugin and the driver share no memory, only messages. Clients are untrusted.</li><li>Failure behaviour is written down with the test or review that covers it ([docs/SAFETY.md](docs/SAFETY.md)).</li></ul> |
-| **Potential impact** | See [Why it matters](#why-it-matters). In short: QNX guests in consolidated vehicle computers and in virtualised development and CI can use the host's crypto engine through a standard device, with no application changes. A driver crash does not take the system down. |
+| **Potential impact** | See [Why it matters](#why-it-matters). In short: QNX guests in consolidated vehicle computers and in virtualised development and CI can use the host's crypto engine through a standard device, with no application changes. A driver crash does not take the system down. Scene 10 shows it as a use case: two ECUs exchange authenticated frames, attacks are rejected, and both drivers are killed without a wrong verdict. |
 | **Innovation & AI creativity** | <ul><li>I found no public virtio-crypto driver for QNX (checked 10 Dec 2026).</li><li>An optional learned guard, `vcguard`, trained *on the QNX target* in plain C from normal traffic only. It can only *tighten* a misbehaving client's limits, through the driver; its model is sealed with the project's OTA tool and installed through the device it protects. Its limits are measured and published ([docs/AI.md](docs/AI.md)).</li></ul> |
 
 ## Why it matters
@@ -123,7 +129,8 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
   guests still need crypto:
   - authenticated and encrypted OTA updates (UN R156 asks that the authenticity and integrity
     of updates be protected; it does not require encryption or crypto hardware);
-  - message authentication such as AUTOSAR SecOC;
+  - message authentication such as AUTOSAR SecOC (a SecOC-style demo between two guests is
+    scene 10);
   - TLS to back-end services;
   - storage encryption.
 
@@ -188,10 +195,12 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
 | | `revoke`, `session_limit` | tighten-only limits from a monitor; the optional fail-safe quota |
 | [`plugin/qcrypto_vcrypto.c`](plugin/qcrypto_vcrypto.c) | `plugin_init` | registers only the algorithms the device advertises |
 | | `dev_cipher`, `reconnect` | one `devctlv` per request; reconnect and a safe single retry after a driver restart |
+| [`tools/vcsecoc.c`](tools/vcsecoc.c) | `cmac_open`, `cmac` | AES-CMAC (RFC 4493) composed from the device's AES-CBC through qcrypto: subkeys from one encrypted zero block, then one CBC request per message |
+| | `verify_frame` | MAC first (constant-time compare), then freshness; a failed MAC changes no state; device unavailable means drop, never accept |
 | [`tools/vcguard.c`](tools/vcguard.c) | `cmd_train`, `score_ens`, `canaries` | on-target training, the ensemble score, the canary gate |
 | | `contain`, `set_limit` | tighten-only containment through `DCMD_VCRYPTO_CLIENT_LIMIT` |
 
-There are about 6 400 lines of C: 2 800 in the driver, the plugin and the ABI header, and the
+There are about 7 000 lines of C: 2 800 in the driver, the plugin and the ABI header, and the
 rest in the tools and tests. The build uses `-Wall -Wextra -Wshadow` and has no warnings.
 
 ## Quick start
@@ -224,6 +233,12 @@ scripts/dev.sh deploy
 # 3. run the whole demo, or one scene (1-9; scene 8 copies slm from your SDP to the target,
 #    scene 9 needs a sealed model: scripts/guard.sh data, train, ship)
 scripts/demo.sh
+
+# 4. scene 10, two ECUs: stop the single guest, boot two guests linked by a UDP "bus"
+#    (Windows script; both boot the same image with -snapshot), then
+#   powershell -ExecutionPolicy Bypass -File scripts\start-ecu-pair.ps1 -Image C:\path\to\qnx-image
+scripts/demo-ecu.sh setup
+scripts/demo-ecu.sh run
 ```
 
 On the target, by hand:
@@ -295,6 +310,28 @@ The full log of one run of all nine demo scenes is in [`evidence/demo-run.log`](
     tag at the end of the image. The decrypt pass computes it again over exactly the bytes it
     decrypts and must get the same verified value, so a file changed after the check is rejected
     too.
+- **Use case: secured messages between two ECUs** (scene 10, `tools/vcsecoc.c`,
+  [`evidence/ecu-run.log`](evidence/ecu-run.log)):
+  - Two QNX guests in QEMU play two ECUs. Each has its own virtio-crypto device and driver. A
+    QEMU `dgram` link (UDP on the host) between a second NIC in each guest plays the bus.
+  - ECU A sends speed and brake frames every 150 ms. Each frame carries a data id, a 32-bit
+    freshness counter and an AES-CMAC truncated to 64 bits, as in AUTOSAR SecOC. This is a
+    SecOC-style demo, not an implementation of the AUTOSAR specification.
+  - The device does AES-CBC only. `vcsecoc` composes AES-CMAC (RFC 4493) from it in the client,
+    through the normal qcrypto API with tag `hw`; the driver and the plugin are unchanged. The
+    self-test matches the four RFC 4493 examples and OpenSSL's own CMAC for 1000 random keys and
+    messages.
+  - ECU B checks the MAC first (constant-time), then that the counter is newer than the last
+    accepted one. An attacker on the bus who can read frames but has no key sends a forged
+    frame (250 km/h with a guessed MAC), a frame with a correct CMAC under its own key, a
+    recorded frame with one bit flipped, and an old recorded frame (replay). All four are
+    rejected; the forged frames do not disturb the counter, so the next genuine frame is accepted.
+  - During the run the receiver's driver is killed with `SIGSEGV` and `SIGKILL`, and the
+    sender's with `SIGKILL`. Result: 120/120 genuine frames accepted, 4/4 attacks rejected,
+    0 frames left unverified, 0 wrong verdicts. The same result in five runs on 11 Dec 2026.
+  - If the device cannot be reached, a frame is dropped, never accepted. Each frame carries a
+    one-byte label (sender or attacker) that only the receiver's summary uses to count wrong
+    verdicts; the verification never reads it.
 - **Production start-up** (scene 8): QNX SLM starts the driver from
   [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml), restarts it after `SIGSEGV` and
   `SIGKILL` (150/150 round trips correct), and stops it in order with `slmctl`.
@@ -452,13 +489,13 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
 | `driver/` | `devc-vcrypto`:<br>- `virtio_pci.c`: virtio 1.x transports (modern PCI and virtio-mmio) and split virtqueue<br>- `vcrypto_hw.c`: virtio-crypto protocol, sessions, completion, shutdown<br>- `main.c`: resource manager, request validation, privileges, telemetry and limits |
 | `plugin/qcrypto_vcrypto.c` | qcrypto plugin, with reconnect after a driver restart |
 | `include/vcrypto.h` | the devctl ABI between the driver and its clients |
-| `tools/` | `vctest` (KAT, OpenSSL cross-check), `vcdemo` (qcrypto-only application), `vcota` (OTA use case), `vcguard` (learned guard) |
+| `tools/` | `vctest` (KAT, OpenSSL cross-check), `vcdemo` (qcrypto-only application), `vcota` (OTA use case), `vcsecoc` (SecOC-style messages between two ECUs), `vcguard` (learned guard) |
 | `tests/` | adversarial regression tests (`vcadv`, `vccombo`), the message fuzzer (`vcfuzz`), the abuse generator (`vcabuse`) and the timing of the driver (`vcbench`) |
 | `config/` | SLM configuration and the mkqnximage option `--vcrypto` |
 | `scripts/` | build/deploy loop, QEMU launchers, restart supervisor, scripted demo, guard experiments |
 | `codelab/` | [the codelab](codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md), in the Markdown format of the QNX codelabs repository |
 | `docs/` | [SAFETY](docs/SAFETY.md), [AI](docs/AI.md), [MODEL_CARD](docs/MODEL_CARD.md), [AARCH64](docs/AARCH64.md), [DEMO](docs/DEMO.md) (video script), [DEVPOST](docs/DEVPOST.md) (submission text) |
-| `evidence/` | logs of the demo, fuzz, AArch64 and vcguard runs that back the results above |
+| `evidence/` | logs of the demo, two-ECU, fuzz, AArch64 and vcguard runs that back the results above |
 | `video/` | the demo video is rendered from the recorded terminal output in `video/rec/` |
 
 ## Limitations
@@ -475,6 +512,12 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
   - Stale-session reclaim assumes QEMU's dense session ids.
   - No `VIRTIO_F_ACCESS_PLATFORM`/SMMU yet.
   - The devctl commands use the generic `_DCMD_MISC` class.
+- **Two-ECU demo (scene 10).**
+  - Two QEMU guests on one laptop and UDP between them, not ECUs and not CAN.
+  - The key is a file in each guest, copied there by the demo script: no HSM, no key handles.
+  - The freshness counter is sent in full, kept only in memory and has no resynchronisation.
+  - Run on x86_64 only (`vcsecoc` builds for AArch64 too).
+  - No message rate is measured or claimed.
 - **vcguard.**
   - Trained and evaluated on a small, self-made recording of this project's own clients and of
     attacks written for it.
@@ -490,7 +533,9 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
    `VIRTIO_F_ACCESS_PLATFORM`.
 3. **Multi-queue and MSI-X.** One data queue per CPU, several requests in flight, a thread
    pool in the resource manager.
-4. **AEAD and hash.** AES-GCM and SHA-2 through the same plugin, so TLS and SecOC can use them.
+4. **AEAD, hash and MAC.** AES-GCM, SHA-2 and AES-CMAC through the same plugin, so TLS can use
+   the device and SecOC no longer has to compose its CMAC in the client. Needs a backend that
+   offers them; QEMU's builtin one offers only AES-CBC.
 5. **Key handles.** virtio-crypto sessions are created from raw keys, so the guest sees every
    key it uses. Keys that must stay inside an HSM need the session request to carry a key ID.
    That takes a spec extension or a vendor service in the hypervisor. Only

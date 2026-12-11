@@ -1,0 +1,166 @@
+
+[1;36m=== 10. Two ECUs, one bus: every frame authenticated on each ECU's own virtio-crypto device ===[0m
+ECU A (sender):
+pci            : B0:D6:F0 (1af4:1054) irq 10 (interrupt service thread)
+device status  : ready
+	inet 169.254.223.88 netmask 0xffff0000 broadcast 169.254.255.255
+	inet 10.77.0.1 netmask 0xffffff00 broadcast 10.77.0.255
+ECU B (receiver):
+pci            : B0:D6:F0 (1af4:1054) irq 10 (interrupt service thread)
+device status  : ready
+	inet 169.254.110.72 netmask 0xffff0000 broadcast 169.254.255.255
+	inet 10.77.0.2 netmask 0xffffff00 broadcast 10.77.0.255
+AES-CMAC composed from AES-CBC on vcrypto (tag hw)
+  RFC 4493 subkey K1   fbeed618357133667c85e08f7236a8de  ok
+  RFC 4493 example 1   len  0  bb1d6929e95937287fa37d129b756746  ok
+  RFC 4493 example 2   len 16  070a16b46b4d4144f79bdd9dd04a287c  ok
+  RFC 4493 example 3   len 40  dfa66747de9ae63030ca32611497c827  ok
+  RFC 4493 example 4   len 64  51f0bebf7e3b9d92fc49741779363cfe  ok
+  random keys, 0..64-byte messages: 1000/1000 device CMAC == OpenSSL CMAC (0 errors)
+selftest PASS
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600
+[1;32mRX  0x101 speed   0 km/h  fv=1    ACCEPT[0m
+[1;32mRX  0x102 brake  80 %     fv=1    ACCEPT[0m
+[1;32mRX  0x101 speed   5 km/h  fv=2    ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=2    ACCEPT[0m
+[1;32mRX  0x101 speed  10 km/h  fv=3    ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=3    ACCEPT[0m
+[1;32mRX  0x101 speed  15 km/h  fv=4    ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=4    ACCEPT[0m
+[1;32mRX  0x101 speed  20 km/h  fv=5    ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=5    ACCEPT[0m
+[1;32mRX  0x101 speed  25 km/h  fv=6    ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=6    ACCEPT[0m
+[1;32mRX  0x101 speed  30 km/h  fv=7    ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=7    ACCEPT[0m
+[1;32mRX  0x101 speed  35 km/h  fv=8    ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=8    ACCEPT[0m
+[1;32mRX  0x101 speed  40 km/h  fv=9    ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=9    ACCEPT[0m
+[1;32mRX  0x101 speed  45 km/h  fv=10   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=10   ACCEPT[0m
+[1;32mRX  0x101 speed  50 km/h  fv=11   ACCEPT[0m
+[1;32mRX  0x102 brake  80 %     fv=11   ACCEPT[0m
+[1;32mRX  0x101 speed  55 km/h  fv=12   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=12   ACCEPT[0m
+[1;32mRX  0x101 speed  60 km/h  fv=13   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=13   ACCEPT[0m
+[1;32mRX  0x101 speed  65 km/h  fv=14   ACCEPT[0m
+[1;33m>>> attacker on the bus (reads the bus, has no key)[0m
+[1;32mRX  0x102 brake   0 %     fv=14   ACCEPT[0m
+[1;32mRX  0x101 speed  70 km/h  fv=15   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=15   ACCEPT[0m
+[1;32mRX  0x101 speed  75 km/h  fv=16   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=16   ACCEPT[0m
+[1;32mRX  0x101 speed  80 km/h  fv=17   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=17   ACCEPT[0m
+[1;32mRX  0x101 speed  85 km/h  fv=18   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=18   ACCEPT[0m
+>>> attack forge   : 0x101 speed 250 km/h  fv=19, a guessed MAC
+[1;31mRX  0x101 speed 250 km/h  fv=19   REJECT bad MAC[0m
+[1;32mRX  0x101 speed  90 km/h  fv=19   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=19   ACCEPT[0m
+[1;32mRX  0x101 speed  95 km/h  fv=20   ACCEPT[0m
+>>> attack wrongkey: 0x101 speed 250 km/h  fv=20, a correct CMAC under the attacker's own key
+[1;31mRX  0x101 speed 250 km/h  fv=20   REJECT bad MAC[0m
+[1;32mRX  0x102 brake   0 %     fv=20   ACCEPT[0m
+[1;32mRX  0x101 speed 100 km/h  fv=21   ACCEPT[0m
+[1;32mRX  0x102 brake  80 %     fv=21   ACCEPT[0m
+[1;33m>>> ECU B: slay -s SEGV devc-vcrypto   (receiver's driver crashes)[0m
+[1;32mRX  0x101 speed 105 km/h  fv=22   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=22   ACCEPT[0m
+[1;32mRX  0x101 speed 110 km/h  fv=23   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=23   ACCEPT[0m
+[1;32mRX  0x101 speed 115 km/h  fv=24   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=24   ACCEPT[0m
+[1;32mRX  0x101 speed 120 km/h  fv=25   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=25   ACCEPT[0m
+[1;32mRX  0x101 speed 125 km/h  fv=26   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=26   ACCEPT[0m
+[1;32mRX  0x101 speed 130 km/h  fv=27   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=27   ACCEPT[0m
+[1;32mRX  0x101 speed 125 km/h  fv=28   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=28   ACCEPT[0m
+[1;32mRX  0x101 speed 120 km/h  fv=29   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=29   ACCEPT[0m
+[1;32mRX  0x101 speed 115 km/h  fv=30   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=30   ACCEPT[0m
+[1;32mRX  0x101 speed 110 km/h  fv=31   ACCEPT[0m
+[1;32mRX  0x102 brake  80 %     fv=31   ACCEPT[0m
+[1;32mRX  0x101 speed 105 km/h  fv=32   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=32   ACCEPT[0m
+[1;32mRX  0x101 speed 100 km/h  fv=33   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=33   ACCEPT[0m
+[1;32mRX  0x101 speed  95 km/h  fv=34   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=34   ACCEPT[0m
+[1;32mRX  0x101 speed  90 km/h  fv=35   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=35   ACCEPT[0m
+[1;32mRX  0x101 speed  85 km/h  fv=36   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=36   ACCEPT[0m
+[1;32mRX  0x101 speed  80 km/h  fv=37   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=37   ACCEPT[0m
+[1;32mRX  0x101 speed  75 km/h  fv=38   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=38   ACCEPT[0m
+[1;32mRX  0x101 speed  70 km/h  fv=39   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=39   ACCEPT[0m
+>>> attack bitflip : recorded frame fv=39 with one payload bit flipped -> 0x101 speed   6 km/h
+[1;31mRX  0x101 speed   6 km/h  fv=39   REJECT bad MAC[0m
+[1;32mRX  0x101 speed  65 km/h  fv=40   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=40   ACCEPT[0m
+>>> attack replay  : the first recorded frame, unchanged: 0x101 speed   0 km/h  fv=1
+[1;31mRX  0x101 speed   0 km/h  fv=1    REJECT replay (fv 1 <= last 40)[0m
+[1;32mRX  0x101 speed  60 km/h  fv=41   ACCEPT[0m
+[1;32mRX  0x102 brake  80 %     fv=41   ACCEPT[0m
+[1;32mRX  0x101 speed  55 km/h  fv=42   ACCEPT[0m
+[1;33m>>> ECU A: slay -s KILL devc-vcrypto   (sender's driver killed)[0m
+[1;32mRX  0x102 brake   0 %     fv=42   ACCEPT[0m
+[1;32mRX  0x101 speed  50 km/h  fv=43   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=43   ACCEPT[0m
+[1;32mRX  0x101 speed  45 km/h  fv=44   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=44   ACCEPT[0m
+[1;32mRX  0x101 speed  40 km/h  fv=45   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=45   ACCEPT[0m
+[1;32mRX  0x101 speed  35 km/h  fv=46   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=46   ACCEPT[0m
+[1;32mRX  0x101 speed  30 km/h  fv=47   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=47   ACCEPT[0m
+[1;32mRX  0x101 speed  25 km/h  fv=48   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=48   ACCEPT[0m
+[1;32mRX  0x101 speed  20 km/h  fv=49   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=49   ACCEPT[0m
+[1;32mRX  0x101 speed  15 km/h  fv=50   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=50   ACCEPT[0m
+[1;33m>>> ECU B: slay -s KILL devc-vcrypto[0m
+[1;32mRX  0x101 speed  10 km/h  fv=51   ACCEPT[0m
+[1;32mRX  0x102 brake  80 %     fv=51   ACCEPT[0m
+[1;32mRX  0x101 speed   5 km/h  fv=52   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=52   ACCEPT[0m
+[1;32mRX  0x101 speed   0 km/h  fv=53   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=53   ACCEPT[0m
+[1;32mRX  0x101 speed   5 km/h  fv=54   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=54   ACCEPT[0m
+[1;32mRX  0x101 speed  10 km/h  fv=55   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=55   ACCEPT[0m
+[1;32mRX  0x101 speed  15 km/h  fv=56   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=56   ACCEPT[0m
+[1;32mRX  0x101 speed  20 km/h  fv=57   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=57   ACCEPT[0m
+[1;32mRX  0x101 speed  25 km/h  fv=58   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=58   ACCEPT[0m
+[1;32mRX  0x101 speed  30 km/h  fv=59   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=59   ACCEPT[0m
+[1;32mRX  0x101 speed  35 km/h  fv=60   ACCEPT[0m
+[1;32mRX  0x102 brake   0 %     fv=60   ACCEPT[0m
+---- receiver summary ----
+genuine frames accepted     : 120 / 120
+attack frames rejected      : 4 / 4  (bad MAC 3, replay 1, malformed 0)
+not verified (fail closed)  : 0
+[1;32mwrong verdicts              : 0[0m
+ECU A:
+sender: 120 frames sent, 0 not sent
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #5
+ECU B:
+vcrypto-supervise: devc-vcrypto exited (status 139), restart #9
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #10
+     pid name                                                                             
+ 2355223 ./devc-vcrypto                                                                   

@@ -1,5 +1,5 @@
 # Build with the QNX SDP 8.0 toolchain (source qnxsdp-env.sh, or scripts/env.sh).
-#   make                 -> build/x86_64/{devc-vcrypto,vctest,vcdemo,qcrypto-vcrypto.so,vcadv,vccombo,vcfuzz,vcota,vcguard,vcabuse,vcbench}
+#   make                 -> build/x86_64/{devc-vcrypto,vctest,vcdemo,qcrypto-vcrypto.so,vcadv,vccombo,vcfuzz,vcota,vcguard,vcabuse,vcbench,vcsecoc}
 #   make ARCH=aarch64le  -> build/aarch64le/...   (QEMU virt, virtio-mmio: see docs/AARCH64.md)
 #   make EXTRA_CFLAGS=-g
 #   make PLUGIN_NO_KEY_CACHE=1  -> plugin keeps no key copy (no transparent reconnect after a driver restart)
@@ -20,7 +20,7 @@ PLUGIN_DEFS := $(if $(filter 1,$(PLUGIN_NO_KEY_CACHE)),-DVCRYPTO_NO_KEY_CACHE)
 DRV_SRC := driver/main.c driver/vcrypto_hw.c driver/virtio_pci.c
 DRV_HDR := driver/virtio.h driver/vcrypto_hw.h driver/log.h include/vcrypto.h
 
-all: $(OUT)/devc-vcrypto $(OUT)/vctest $(OUT)/qcrypto-vcrypto.so $(OUT)/vcdemo $(OUT)/vcadv $(OUT)/vccombo $(OUT)/vcfuzz $(OUT)/vcota $(OUT)/vcguard $(OUT)/vcabuse $(OUT)/vcbench
+all: $(OUT)/devc-vcrypto $(OUT)/vctest $(OUT)/qcrypto-vcrypto.so $(OUT)/vcdemo $(OUT)/vcadv $(OUT)/vccombo $(OUT)/vcfuzz $(OUT)/vcota $(OUT)/vcguard $(OUT)/vcabuse $(OUT)/vcbench $(OUT)/vcsecoc
 
 $(OUT):
 	mkdir -p $@
@@ -40,6 +40,10 @@ $(OUT)/vcdemo: tools/vcdemo.c Makefile | $(OUT)
 # OTA update use case: verify (HMAC, software) then decrypt on the device
 $(OUT)/vcota: tools/vcota.c Makefile | $(OUT)
 	$(CC) $(CFLAGS) -o $@ tools/vcota.c -lqcrypto
+
+# SecOC-style message authentication demo: AES-CMAC composed from the device's AES-CBC
+$(OUT)/vcsecoc: tools/vcsecoc.c Makefile | $(OUT)
+	$(CC) $(CFLAGS) -o $@ tools/vcsecoc.c -lqcrypto -lcrypto -lsocket
 
 # adversarial regression tests (malformed requests, session abuse, concurrency, combine messages)
 $(OUT)/vcadv: tests/adv.c include/vcrypto.h Makefile | $(OUT)

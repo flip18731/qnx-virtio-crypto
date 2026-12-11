@@ -32,6 +32,14 @@ crashing driver takes the whole system down.
 - **A real use case, `vcota`.** An OTA update image is authenticated (HMAC-SHA256), decrypted
   on the device and installed atomically, while the driver is killed twice. The installed image
   is bit-exact. A tampered image is rejected before anything is decrypted.
+- **A visible use case: two ECUs, one bus (`vcsecoc`).** Two QNX guests, each with its own
+  virtio-crypto device, exchange SecOC-style speed and brake frames over a UDP link between
+  them. Each frame carries an AES-CMAC that the ECU computes on its own device; the device only
+  does AES-CBC, so CMAC (RFC 4493) is composed from it in the client, with no driver change. An
+  attacker on the bus without the key forges a frame, uses its own key, flips a bit and replays
+  an old frame: all four are rejected. The drivers on both ECUs are killed while frames flow:
+  120/120 genuine frames accepted, 0 wrong verdicts. A demo, not an AUTOSAR SecOC
+  implementation; the key is a file in each guest.
 - **Untrusted clients.** Every client request is validated: 86 hostile-client checks and 1,000,000
   fuzzed messages with 0 crashes, 0 hangs and 0 leaked device sessions.
 - **Optional: a learned guard that can only take privileges away** (`vcguard`, see below).
@@ -58,11 +66,12 @@ Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers re
 | Survives driver crashes | `SIGSEGV` and `SIGKILL` under load, 200/200 correct: scene 4; OTA install across two crashes, same SHA-256: scene 7 | 2 min |
 | Real-time behaviour | Completions woken by interrupt (counters on the status page); priority inheritance measured: a client at priority 30 is served by a driver thread at 30, one at 7 at 7: scene 5 | 1 min |
 | Hostile clients cannot break it | 86 adversarial checks; 1 000 000 fuzzed messages: scene 6, [`evidence/fuzz-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/fuzz-run.log) | 2 min |
+| Secured messages between two ECUs | Two QEMU guests: 120/120 genuine frames accepted, 4/4 attacks rejected, 0 wrong verdicts while the drivers on both ECUs are killed; CMAC matches the RFC 4493 vectors and OpenSSL: [`evidence/ecu-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-run.log), [`scripts/demo-ecu.sh`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/scripts/demo-ecu.sh) | 2 min |
 | Production start-up | QNX SLM starts, monitors and restarts it: [`config/slm-vcrypto.xml`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/config/slm-vcrypto.xml), scene 8; mkqnximage option `--vcrypto=yes` (option script tested; a full image build with it was not run) | 3 min |
 | Runs on AArch64 too | [`evidence/aarch64-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/aarch64-run.log), [`docs/AARCH64.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AARCH64.md) | 2 min |
 | Failure behaviour is designed | [`docs/SAFETY.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/SAFETY.md): 47 failure modes with detection and reaction; 35 covered by an automated test or a logged run, the rest by review (named in the table) | 5 min |
 | The optional learned guard | Abuse inside the quotas contained, no normal process limited; a new client during hoarding: 2 failed tests without the guard, 0 with it: [`docs/AI.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AI.md), [`evidence/vcguard/`](https://github.com/flip18731/qnx-virtio-crypto/tree/main/evidence/vcguard) | 5 min |
-| Code | About 6 400 lines of C, `-Wall -Wextra -Wshadow` without warnings ([`evidence/build.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/build.log)), Apache-2.0 | 10 min |
+| Code | About 7 000 lines of C, `-Wall -Wextra -Wshadow` without warnings ([`evidence/build.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/build.log)), Apache-2.0 | 10 min |
 | Build it yourself | README "Quick start": `scripts/dev.sh build`, `deploy`, `scripts/demo.sh` | 15 min |
 | Learn it step by step | [Codelab](https://github.com/flip18731/qnx-virtio-crypto/blob/main/codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md): from an empty folder to the driver running, then through libpci, DMA, virtqueue, interrupt thread, resource manager, least privilege and a deliberate crash; every output is from a real run | 90 min |
 
@@ -109,7 +118,8 @@ Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers re
 - **Consolidated vehicle computers.** QNX guests need crypto for OTA updates (UN R156 asks that
   the authenticity and integrity of updates be protected), for message authentication such as SecOC and for TLS. A standard
   virtio device lets them use the host's engine without hypervisor-specific code. Today the
-  driver offers AES-CBC; SecOC and TLS need AES-GCM and MACs, which are next on the roadmap.
+  driver offers AES-CBC. That is enough for SecOC-style message authentication: scene 10 builds
+  AES-CMAC from it in the client. TLS needs AES-GCM, which is next on the roadmap.
 - **Crash isolation.** A fault in the crypto driver costs one process restart, not an ECU
   reset. The demo shows this under load.
 - **Development and CI.** Teams running QNX in QEMU/KVM get the same crypto path as on the
@@ -136,6 +146,10 @@ QNX SDP 8.0 and `qcc`, QEMU with its built-in virtio-crypto backend.
 - **Tests:** known-answer tests and cross-checks against OpenSSL; 86 adversarial checks
   ([`tests/adv.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tests/adv.c), [`tests/combo.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tests/combo.c)); a message fuzzer with an OpenSSL oracle
   ([`tests/fuzz.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tests/fuzz.c)); a scripted 9-scene demo whose full output is committed.
+- **Two-ECU demo** ([`tools/vcsecoc.c`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tools/vcsecoc.c)): `cmac_open`/`cmac` compose AES-CMAC
+  from the device's AES-CBC through qcrypto; `verify_frame` checks the MAC first, then the
+  freshness counter. [`scripts/start-ecu-pair.ps1`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/scripts/start-ecu-pair.ps1) boots two guests
+  linked by a QEMU `dgram` netdev.
 - **Deployment:** an SLM configuration and a mkqnximage option.
 
 ## The optional learned guard (How AI is used)
@@ -186,6 +200,8 @@ built and every result was run on QNX.
 - A complete path from an unchanged qcrypto application to a virtual crypto device on QNX 8.0,
   on two architectures.
 - No failed application operation across driver crashes, shown live.
+- Two ECUs exchanging authenticated frames, with every attack rejected while both drivers are
+  killed.
 - 1 000 000 fuzzed messages without a crash, hang, leak or wrong result.
 - A written failure-mode analysis that says for each row whether a test or a review covers it.
 
@@ -199,7 +215,8 @@ boundaries, and priority inheritance comes with it.
 
 1. Test as a QNX Hypervisor guest, with virtio-mmio slots read from the device tree (the
    transport itself is done). Untested today.
-2. AES-GCM and SHA-2/HMAC, so TLS and SecOC can use the device.
+2. AES-GCM, SHA-2/HMAC and AES-CMAC on the device, so TLS can use it and SecOC no longer
+   composes its MAC in the client. Needs a backend that offers them.
 3. SMMU (`smmuman`) to confine device DMA on real hardware.
 4. A devcrypto backend, MSI-X, multiple queues.
 5. Key handles: virtio-crypto sends raw keys to the device today. Keys that never leave an HSM
