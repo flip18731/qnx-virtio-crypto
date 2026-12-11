@@ -27,8 +27,8 @@ for the driver's validation and quotas, or for any decision that loosens a limit
 - Windows of the project's own normal clients, recorded on the target by
   `vcguard record`. These are vcdemo (loop and check), vctest (known answers and cross-check),
   vcota installs (normal and with a slow flash), clients running alone and
-  concurrently, clients at priority 25, 30 and 40, and the status page being read.
-  About 1,750 windows.
+  concurrently, clients at priority 25, 30 and 40, slow clients (one round trip a second),
+  and the status page being read (cat, grep, head). About 760 windows.
 - No abusive traffic is used for training or for choosing thresholds.
 - 80 % of the processes train, 20 % calibrate. The split is by process, and the seed
   chooses it.
@@ -40,18 +40,20 @@ for the driver's validation and quotas, or for any decision that loosens a limit
 A separate recording of the normal clients plus abusive and test clients. Full tables are in
 [`AI.md`](AI.md#results) and [`evidence/vcguard/`](../evidence/vcguard/).
 
-- Normal processes contained: 0 of 9, for each of 5 seeds.
+- Normal processes contained: 0 of 10, for each of 5 seeds.
 - Abusive processes contained: all of ab-churn, ab-squat, ab-scan, ab-fds and
-  ab-hoard (8 processes) and 3 of 3 vcadv, for each of 5 seeds; 2 of 3 vcfuzz (the
-  third never collected enough anomalous windows).
-- Not contained: ab-prio (high priority at normal volume; see limitations).
+  ab-hoard (8 processes), 3 of 3 vcfuzz and 3 of 5 vcadv, for each of 5 seeds.
+- Not contained with seed 1: ab-prio (high priority at normal volume; see limitations).
+  Seeds 2, 3 and 5 contain it.
 - Baselines, each under the same per-process evidence rule: the Mahalanobis distance
-  alone matches the ensemble on this recording. The autoencoder alone varies with the
-  seed. Three hand-written rules (written knowing the attacks) miss ab-fds and 2 of 3
-  vcadv processes; max-|z| misses churn.
-- Attacks written after the model was frozen: pulse, slowscan, leak all contained (the
-  rules catch only pulse, max-|z| misses pulse); a process-rotating churn (forkchurn):
-  12 of 14 processes contained, max-|z| and the Mahalanobis part alone 0 of 14.
+  alone misses ab-churn. Three hand-written rules (written knowing the attacks) miss
+  ab-fds and every vcadv process; max-|z| misses churn and hoarding; rules OR max-|z|
+  combined contain 1 of 5 vcadv.
+- Attacks written after the model was frozen: slowscan and leak contained, pulse not
+  (38 % of its windows flagged, the evidence decays between bursts; the rules catch it).
+  A process-rotating churn (forkchurn): 12 of 15 processes contained, max-|z| and the
+  Mahalanobis part alone 0 of 15. Rules OR max-|z| contain pulse, leak and forkchurn, but
+  not slowscan: three of six each, not the same three.
   **Not detected:** cipherchurn, which does what the legitimate `vctest cross` does, and
   mimic, which stays inside normal use.
 - One normal application left out of training: vcota is not flagged, **vctest is
@@ -72,8 +74,10 @@ A separate recording of the normal clients plus abusive and test clients. Full t
 - **False positives are sticky.** Limits stay until the process exits. Tighten-only is
   deliberate, because a compromised guard must not be able to raise anything, but it
   means a wrongly limited process has to be restarted.
-- **Unseen tools are suspects.** In the live run, `grep` reading the status page (one
-  rejected request; training saw only `cat`) was contained at level 1.
+- **Unseen behaviour is suspect.** An earlier model, trained without `grep` and without
+  slow clients, contained `grep` reading the status page and a legitimate client sending
+  one request a second. Both classes are now in the normal recording; the next gap will
+  look the same.
 - **Behaving like a legitimate application evades it** (cipherchurn), and so does
   renaming the binary for every process (per-program evidence is by name). Such a
   client is bounded only by the driver's static session quota (64 per process).

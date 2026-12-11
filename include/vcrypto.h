@@ -145,5 +145,13 @@ typedef struct {
 #define DCMD_VCRYPTO_CIPHER          __DIOTF(_DCMD_MISC, 0x43, vcrypto_cipher_hdr_t)
 #define DCMD_VCRYPTO_CLIENTS         __DIOF(_DCMD_MISC, 0x44, vcrypto_clients_t)
 #define DCMD_VCRYPTO_CLIENT_LIMIT    __DIOT(_DCMD_MISC, 0x45, vcrypto_client_limit_t)
+/*
+ * Rollback protection for a monitor's model. In: the version of the model the
+ * monitor is about to use. Refused with EACCES if it is older than the driver's
+ * minimum; otherwise the minimum is raised to it (never lowered). Out: the
+ * minimum. The driver starts with the minimum given by -V (root-owned start-up
+ * configuration), so it also holds across driver restarts.
+ */
+#define DCMD_VCRYPTO_MODEL_MIN       __DIOTF(_DCMD_MISC, 0x46, uint32_t)
 
 #endif

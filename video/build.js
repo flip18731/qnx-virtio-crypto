@@ -16,7 +16,7 @@ function loadScene(n) {
   return rows.map(r => ({ t: r.t - rows[0].t, s: (/^\s*\d* ?\S*devc-vcrypto\s{4,}|^\s+pid name/.test(r.s) ? r.s.replace(/ {4,}/g, '   ') : r.s).replace(/\s+$/, '') }));
 }
 const data = {};
-for (const n of [1, 2, 3, 6, 7, 8, "arm"]) if (fs.existsSync(path.join(DIR, 'rec', `scene${n}.tsv`))) data['scene' + n] = loadScene(n);
+for (const n of [1, 2, 3, 6, 7, 8, 9, "arm"]) if (fs.existsSync(path.join(DIR, 'rec', `scene${n}.tsv`))) data['scene' + n] = loadScene(n);
 
 // Code spotlights are cut verbatim from the sources at build time, so the video always shows the real code.
 function snip(file, from, to, extra = [], back = 0) {

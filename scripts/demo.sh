@@ -30,6 +30,9 @@ scene7() { banner "7. Use case: OTA update - authenticate, decrypt on the device
      grep -a -e exited -e reclaimed sup.log | tail -4; ./vcota sha256 update.img; ./vcota sha256 installed.img
      echo '>>> flip one byte of the sealed image'; printf X | dd of=update.sealed bs=1 seek=5000000 conv=notrunc 2>/dev/null
      ./vcota install ota.keys update.sealed tampered.img; ls tampered.img* 2>&1
+     echo '>>> valid image, but one byte is changed after the HMAC check, while it is being decrypted'
+     ./vcota seal ota.keys update.img update.sealed >/dev/null
+     VCOTA_FLASH_MS=300 ./vcota install ota.keys update.sealed swapped.img | while read l; do echo \"\$l\"; case \"\$l\" in '4 MiB'*) printf X | dd of=update.sealed bs=1 seek=10000000 conv=notrunc 2>/dev/null; echo '>>> byte at 10 MB changed';; esac; done; ls swapped.img* 2>&1
      rm -f update.img update.sealed installed.img ota.keys"; }
 scene8() { banner "8. Production start-up: QNX SLM launches, monitors and restarts the driver"
   # slm, slmctl and libexpat come from your QNX SDP (they are not in the stock image or this repo)

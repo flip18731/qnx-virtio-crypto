@@ -1,22 +1,22 @@
 vcabuse churn: done, 0 request(s) refused by a quota or rate limit
-vcabuse hoard: pid 53096475 holds 64 session(s), then refused
-vcabuse hoard: pid 53096476 holds 64 session(s), then refused
-vcabuse hoard: pid 53096477 holds 64 session(s), then refused
-vcabuse hoard: pid 53096478 holds 63 session(s), then refused
+vcabuse hoard: pid 75284506 holds 64 session(s), then refused
+vcabuse hoard: pid 75284507 holds 64 session(s), then refused
+vcabuse hoard: pid 75284508 holds 64 session(s), then refused
+vcabuse hoard: pid 75284509 holds 64 session(s), then refused
 >>> a new client starts while the hoarders hold the device
 KAT: 2 failed
 vcabuse hoard: done, 16 request(s) refused by a quota or rate limit
 --- vcguard (report only)
-vcguard: pid 53063705 (ab-churn) would be contained, level 1: 1 session, 50 requests/s (report-only)
-vcguard: pid 53063705 (ab-churn) would be contained, level 2: 5 requests/s (report-only)
-vcguard: pid 53096475 (ab-hoard) would be contained, level 1: 1 session, 50 requests/s (report-only)
-vcguard: pid 53096476 (ab-hoard) would be contained, level 1: 1 session, 50 requests/s (report-only)
-vcguard: pid 53096477 (ab-hoard) would be contained, level 1: 1 session, 50 requests/s (report-only)
-vcguard: pid 53096478 (ab-hoard) would be contained, level 1: 1 session, 50 requests/s (report-only)
-vcguard: pid 53096475 (ab-hoard) would be contained, level 2: 5 requests/s (report-only)
-vcguard: pid 53096476 (ab-hoard) would be contained, level 2: 5 requests/s (report-only)
-vcguard: pid 53096477 (ab-hoard) would be contained, level 2: 5 requests/s (report-only)
-vcguard: pid 53096478 (ab-hoard) would be contained, level 2: 5 requests/s (report-only)
+vcguard: pid 75247641 (ab-churn) would be contained, level 1: 1 session, 50 requests/s (report-only)
+vcguard: pid 75247641 (ab-churn) would be contained, level 2: 5 requests/s (report-only)
+vcguard: pid 75284506 (ab-hoard) would be contained, level 1: 1 session, 50 requests/s (report-only)
+vcguard: pid 75284507 (ab-hoard) would be contained, level 1: 1 session, 50 requests/s (report-only)
+vcguard: pid 75284508 (ab-hoard) would be contained, level 1: 1 session, 50 requests/s (report-only)
+vcguard: pid 75284509 (ab-hoard) would be contained, level 1: 1 session, 50 requests/s (report-only)
+vcguard: pid 75284506 (ab-hoard) would be contained, level 2: 5 requests/s (report-only)
+vcguard: pid 75284507 (ab-hoard) would be contained, level 2: 5 requests/s (report-only)
+vcguard: pid 75284508 (ab-hoard) would be contained, level 2: 5 requests/s (report-only)
+vcguard: pid 75284509 (ab-hoard) would be contained, level 2: 5 requests/s (report-only)
 --- vcdemo (normal client)
 round trip  300: ok (0 failed so far)
 300 round trips, 0 failed

@@ -11,7 +11,7 @@ Structure: hook first (the crash during an OTA install), then what it is, then p
 Scenes 4 and 5 are left out of the video; scenes 7 and 8 show the same things in a stronger
 context. All nine scenes are in `evidence/demo-run.log`. Scene 9 (vcguard) needs a trained, sealed
 model (`scripts/guard.sh data`, `train`, `ship`); in that run vcdemo lost a race against the
-hoarders and 23 of its 300 round trips failed until they were contained (see docs/AI.md).
+hoarders and 17 of its 300 round trips failed until they were contained (see docs/AI.md).
 
 | time | scene | on screen | voice-over (short) |
 |---|---|---|---|
@@ -22,4 +22,4 @@ hoarders and 23 of its 300 round trips failed until they were contained (see doc
 | 1:15–1:50 | `demo.sh 7` | HMAC ok, progress, SEGV/KILL, "reclaimed stale session", equal SHA-256, then `REJECTED`, no file | "The use case: an OTA update. It's authenticated first, then decrypted on the device. The driver crashes twice; the microkernel cleans up, the new instance reclaims the old device sessions, the plugin reconnects. Same hash. And one flipped byte is rejected before anything is written." |
 | 1:50–2:15 | `demo.sh 8` | SLM config, SEGV/KILL, `slm: ... terminated by uncaught signal`, 150/150, `slmctl stop` | "In a real system QNX's System Launch and Monitor starts the driver, restarts it, and stops it cleanly. There's also a mkqnximage option that builds it into an image." |
 | 2:15–2:40 | `demo.sh 6`, then `docs/SAFETY.md` | 86 PASS, fuzzer F1–F5 PASS; scroll the failure-mode table | "Clients are untrusted: 86 adversarial checks and a million fuzzed messages, no crash, no leak, every result correct. Every failure mode is written down with the test that shows it." |
-| 2:40–3:00 | outro | README roadmap | "Apache-2.0, build with two commands. Next: virtio-mmio for QNX Hypervisor, SMMU, AES-GCM, and key handles so keys never leave the HSM." |
+| 2:40–3:00 | outro | README roadmap | "Apache-2.0, build with three commands. virtio-mmio already runs on AArch64. Next: a QNX Hypervisor guest, SMMU, AES-GCM, and key handles so keys never leave the HSM." |

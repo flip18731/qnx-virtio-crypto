@@ -367,7 +367,7 @@ typedef struct {
     vcrypto_client_stats_t base;            /* counters at the start of the current window */
     int32_t pid;
     uint32_t seq;
-    int used, open, level, carried, flagged;
+    int used, open, level, carried, flagged, listed;
     float evidence;                         /* leaky: +1 per anomalous window, -0.5 per normal one */
     char exe[32];
 } track_t;
@@ -472,6 +472,7 @@ static int sample_loop(unsigned wms, long seconds, window_fn fn, new_fn nfn, voi
             continue;
         }
         int boundary = (++tick % per) == 0;
+        for (unsigned i = 0; i < sizeof(trk) / sizeof(trk[0]); i++) trk[i].listed = 0;
         for (unsigned i = 0; i < c.count; i++) {
             vcrypto_client_stats_t *s = &c.c[i];
             if (s->pid == self) continue;
@@ -482,6 +483,7 @@ static int sample_loop(unsigned wms, long seconds, window_fn fn, new_fn nfn, voi
                 else if (nfn) nfn(t, s, arg);
             }
             t->open = (s->flags & VCRYPTO_CLIENT_OPEN) != 0;
+            t->listed = 1;
             if (!boundary) continue;
             if (active(&t->base, s)) {
                 float x[NF];
@@ -490,6 +492,10 @@ static int sample_loop(unsigned wms, long seconds, window_fn fn, new_fn nfn, voi
             }
             t->base = *s;
         }
+        /* a client the driver no longer lists is gone: free its track. Otherwise
+           the table fills up, a closed client that the driver still lists loses its
+           track, and its whole history comes back as one "new" window, every window */
+        for (unsigned i = 0; i < sizeof(trk) / sizeof(trk[0]); i++) if (!trk[i].listed) trk[i].used = 0;
         first = 0;
         if (boundary && windows > 0) windows--;
         sleep_ms(POLL_MS);
@@ -710,10 +716,10 @@ static int cmd_eval(const char *mpath, const char *in, int k)
     row_t *rows;
     int n = load_csv(in, &rows);
     if (n <= 0) { fprintf(stderr, "vcguard: %s: no rows\n", in); return 1; }
-    /* four detectors, each with the same evidence rule as run (per process and per
+    /* five detectors, each with the same evidence rule as run (per process and per
        program): 0 = vcguard's ensemble, 1 = its Mahalanobis part alone,
-       2 = three hand-written rules, 3 = max-|z| */
-    enum { ND = 4 };
+       2 = three hand-written rules, 3 = max-|z|, 4 = rules OR max-|z| per window */
+    enum { ND = 5 };
     struct { char exe[32]; int n, ae, rule, procs, win[ND], alerted[ND]; } t[64];
     static struct { int pid, alerted[ND], flagged[ND]; float ev[ND]; } p[1024];
     int np = 0, nf[ND] = { 0 };
@@ -731,7 +737,8 @@ static int cmd_eval(const char *mpath, const char *in, int k)
         }
         float err[NF], sc = score(&m, rows[r].x, err);
         int f[ND] = { score_ens(&m, rows[r].x, NULL) > 1.0f, score_maha(&m, rows[r].x) > m.thr_maha,
-                      rules3_flags(rows[r].x), score_z(&m, rows[r].x) > m.thr_z };
+                      rules3_flags(rows[r].x), score_z(&m, rows[r].x) > m.thr_z, 0 };
+        f[4] = f[2] || f[3];
         if (f[0] && show && !strcmp(show, rows[r].exe)) {
             printf("%s pid %d score %.3f:", rows[r].exe, rows[r].pid, sc);
             for (int i = 0; i < NF; i++) printf(" %s=%.2f(%.1f)", fname[i], rows[r].x[i], err[i]);
@@ -760,10 +767,10 @@ static int cmd_eval(const char *mpath, const char *in, int k)
             if ((p[q].ev[d] >= (float)k || (sus && fresh)) && !p[q].alerted[d]) { p[q].alerted[d] = 1; t[j].alerted[d]++; }
         }
     }
-    printf("%-12s %7s | %-18s | %-11s | %-18s | %-18s | %-18s | %s\n", "", "", "vcguard (ensemble)", "its parts:",
-           "", "3 hand-written", "baseline:", "rule:");
-    printf("%-12s %7s | %-18s | %-11s | %-18s | %-18s | %-18s | %s\n", "program", "windows", "", "autoencoder",
-           "Mahalanobis", "rules", "max-|z|", "errors>50%");
+    printf("%-12s %7s | %-18s | %-11s | %-18s | %-18s | %-18s | %-18s | %s\n", "", "", "vcguard (ensemble)", "its parts:",
+           "", "3 hand-written", "baseline:", "baselines combined:", "rule:");
+    printf("%-12s %7s | %-18s | %-11s | %-18s | %-18s | %-18s | %-18s | %s\n", "program", "windows", "", "autoencoder",
+           "Mahalanobis", "rules", "max-|z|", "rules OR max-|z|", "errors>50%");
     for (int j = 0; j < nt; j++) {
         printf("%-12s %7d | %4d%% %5d of %-4d | %10d%% ", t[j].exe, t[j].n, 100 * t[j].win[0] / t[j].n, t[j].alerted[0],
                t[j].procs, 100 * t[j].ae / t[j].n);
@@ -974,7 +981,9 @@ static void run_new(track_t *t, const vcrypto_client_stats_t *s, void *arg)
     contain(r, t, s, 1);
 }
 
-/* rollback protection: refuse a model older than the newest one loaded before */
+/* rollback protection, first layer: refuse a model older than the newest one
+   loaded before from this directory. The driver holds the second, authoritative
+   layer (DCMD_VCRYPTO_MODEL_MIN in cmd_run). */
 static int check_version(uint32_t v)
 {
     const char *st = getenv("VCGUARD_STATE") ? getenv("VCGUARD_STATE") : "./vcguard.state";
@@ -1026,6 +1035,16 @@ static int cmd_run(const char *mpath, int enforce, int k, int trace, int demote,
     r = (run_t){ .m = &m, .enforce = enforce, .k = k, .trace = trace, .demote = demote };
     r.fd = open(VCRYPTO_PATH, O_RDWR);
     if (r.fd < 0) { fprintf(stderr, "vcguard: %s: %s\n", VCRYPTO_PATH, strerror(errno)); return 1; }
+    /* the driver keeps the authoritative minimum version (raise-only; its start-up
+       floor -V comes from root-owned configuration): a deleted or edited state
+       file cannot roll the model back */
+    uint32_t vmin = m.version;
+    int vrc = devctl(r.fd, DCMD_VCRYPTO_MODEL_MIN, &vmin, sizeof(vmin), NULL);
+    if (vrc == EACCES) {
+        fprintf(stderr, "vcguard: REJECTED by the driver: model version %u is older than the minimum it holds (rollback)\n", m.version);
+        return 1;
+    }
+    if (vrc != EOK) { fprintf(stderr, "vcguard: DCMD_VCRYPTO_MODEL_MIN: %s\n", strerror(vrc)); return 1; }
     printf("vcguard: model v%u loaded (%zu parameters, threshold %.3f), watching %s, %s\n", m.version, PCOUNT, m.thr,
            VCRYPTO_PATH, enforce ? "containing at evidence" : "report only");
     if (enforce) printf("         %d (+1 per anomalous window, -0.5 per normal one)\n", k);

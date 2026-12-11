@@ -46,7 +46,7 @@ integration. This project shares no code with it.
 
 ## Results (QNX OS 8.0.0 x86_64 in QEMU)
 
-The full log of one run of all eight demo scenes is in [`evidence/demo-run.log`](evidence/demo-run.log).
+The full log of one run of all nine demo scenes is in [`evidence/demo-run.log`](evidence/demo-run.log).
 
 - **NIST SP 800-38A** CBC-AES128/256 known-answer tests: PASS. ECB and CTR are reported as skipped because the
   QEMU builtin backend offers only CBC.
@@ -69,7 +69,8 @@ The full log of one run of all eight demo scenes is in [`evidence/demo-run.log`]
 - **Use case: OTA update** (scene 7, `tools/vcota.c`): a 12 MiB update image is authenticated
   (HMAC-SHA256), decrypted on the device and installed atomically while the driver is killed
   twice (`SIGSEGV`, `SIGKILL`). The installed image has the same SHA-256 as the original. A
-  copy with one flipped byte is rejected and nothing is written.
+  copy with one flipped byte is rejected and nothing is written. The decrypt pass computes
+  the HMAC again over the bytes it decrypts, so a file changed after the check is rejected too.
 - **Production start-up** (scene 8): QNX SLM starts the driver from
   [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml), restarts it after `SIGSEGV` and
   `SIGKILL` (150/150 round trips correct), and stops it in order with `slmctl`.
@@ -109,18 +110,20 @@ limit, so the learned part can only ever take privileges away.
   calibrated on processes the model never saw.
 - **Result** on a held-out recording, 5 seeds: every churn, squat, scan, descriptor-abuse and
   hoarding process contained, no normal process contained. Of six attacks written *after*
-  the model was frozen, four are contained, including one that forks a new process per
-  burst; the two missed behave like legitimate use. Churn-type attacks are odd only in the *combination* of features, so a per-feature
-  outlier test (max-|z|) misses all of them; three hand-written rules miss descriptor abuse,
-  a slow id scan and a session leak. Only the learned model catches both kinds.
+  the model was frozen, three are contained, including one that forks a new process per
+  burst. Churn-type attacks are odd only in the *combination* of features, so a per-feature
+  outlier test (max-|z|) misses them; three hand-written rules miss descriptor abuse, a
+  slow id scan, a session leak and every vcadv process. Against rules and max-|z|
+  *combined* the model is not uniformly better: it adds the slow scan and 2 more vcadv
+  processes, the combination adds one burst attack (pulse). The model needs no attack
+  knowledge; the rules were written for the attacks.
 - **Live:** while four hoarders hold the device, a new client fails without containment
   (KAT: 2 failed) and succeeds with it (0 failed). The guard runs as uid 101, not root.
-- **Honest limits:** on this data the Mahalanobis part carries most of the detection; a
-  legitimate application left out of training gets limited; a client that behaves exactly
+- **Honest limits:** a legitimate application left out of training gets limited; a client that behaves exactly
   like a legitimate one, or abuses its *priority* at normal volume, is not detected.
 - **Safety contract:** tighten-only, floors, bounded branch-free inference, fail-closed on bad
   input, canaries, model sealed with `vcota` and installed through the device, rollback
-  refused, least privilege, limits restored after a driver restart, optional fail-safe
+  refused by the driver (raise-only minimum), least privilege, limits restored after a driver restart, optional fail-safe
   quota when the guard dies (`-F`).
 
 Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
@@ -133,7 +136,7 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
   (`-P`), so a busy mid-priority application cannot delay a completion.
 - **Serialisation.** There is one request in flight per device: one data queue and one dispatch
   thread. A high-priority client waits at most for the request that is already on the device;
-  the request size limit (`max key / req` on the status page) bounds that wait.
+  the request size limit (64 KiB, `max key / req` on the status page) bounds that wait.
 - **No busy-waiting by default.** Completions arrive by interrupt (`completions: 0 by
   spin-poll, N after sleep` on the status page). `-s N` enables a bounded spin for
   latency-sensitive systems.
@@ -168,7 +171,8 @@ scripts/start-qemu.sh ~/qnx-image
 scripts/dev.sh build
 scripts/dev.sh deploy
 
-# 3. run the whole demo, or one scene (1-8; scene 8 copies slm from your SDP to the target)
+# 3. run the whole demo, or one scene (1-9; scene 8 copies slm from your SDP to the target,
+#    scene 9 needs a sealed model: scripts/guard.sh data, train, ship)
 scripts/demo.sh
 ```
 
@@ -176,7 +180,7 @@ On the target, by hand:
 
 ```sh
 cd /tmp/vc
-./devc-vcrypto -U 100:100 -G 101   # daemonizes; -d foreground, -v verbose, see -h
+./devc-vcrypto -U 100:100 -G 101   # daemonizes; -d foreground, -v verbose, -V oldest guard model, see -h
                                    # -G: uid that may read telemetry and set limits (vcguard)
                                    # -F n: fail-safe session quota while no monitor polls
 cat /dev/vcrypto                   # status page

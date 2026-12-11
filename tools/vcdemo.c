@@ -187,6 +187,9 @@ static int cmd_loop(int n)
     rnd(iv, 16);
     job_t J;
     if (job_open(&J, "aes-256-cbc", "hw", key, 32)) return 1;
+    /* VCDEMO_PACE_MS: pause between round trips (default 10 ms); e.g. 1000 for a
+       client that encrypts one record per second */
+    long pace = getenv("VCDEMO_PACE_MS") ? atol(getenv("VCDEMO_PACE_MS")) : 10;
     int bad = 0;
     for (int i = 1; i <= n; i++) {
         rnd(in, sizeof(in));
@@ -198,7 +201,7 @@ static int cmd_loop(int n)
             printf("round trip %4d: %s (%d failed so far)\n", i, ok ? "ok" : "FAILED", bad);
             fflush(stdout);
         }
-        usleep(10000);
+        if (pace > 0) usleep((useconds_t)pace * 1000);
     }
     printf("%d round trips, %d failed\n", n, bad);
     job_close(&J);

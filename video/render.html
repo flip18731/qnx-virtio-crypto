@@ -69,6 +69,7 @@ function paint(s) {
   if ((m = s.match(/^\[(PASS|SKIP|FAIL)\](.*)$/))) return { segs: [['[' + m[1] + ']', m[1] === 'PASS' ? C.pass : m[1] === 'FAIL' ? C.bad : C.dim], [m[2], m[1] === 'SKIP' ? C.dim : C.ink]] };
   if ((m = s.match(/^([0-9a-f]{64})(\s+.*)$/))) return { segs: [[m[1], C.blue], [m[2], C.ink]], mark: C.blue };
   if (/reclaimed|terminated by|exited \(status|restart #/.test(s)) return { segs: [[s, C.ink]], mark: C.blue };
+  if (/^(KAT|cross-check|\d+ round trips)\b.*\b[1-9]\d* failed\b/.test(s)) return { segs: [[s, C.bad]] };
   if (/^(summary|KAT|cross-check|\d+ round trips)/.test(s) || /\b0 fail(ed)?\b/.test(s)) return { segs: [[s, C.pass]] };
   if (/^\s*#|^\s*<|^\s+pid name/.test(s)) return { segs: [[s, C.mute]] };
   if ((m = s.match(/^(\s*)([a-z][a-z /]+?)(\s+:\s)(.*)$/))) return { segs: [[m[1] + m[2] + m[3], C.mute], [m[4], C.ink]] };
@@ -232,7 +233,7 @@ function build() {
   }, { label: 'Intro', noWipe: true });
 
   // 2. context diagram
-  add(12.5, t => {
+  add(11, t => {
     const boxes = [['Application', 'unchanged'], ['qcrypto', 'QNX crypto API'], ['vcrypto plugin', 'tag "hw"'], ['devc-vcrypto', 'resource manager'], ['virtio-crypto', 'device']];
     const bw = 262, gap = 62, total = boxes.length * bw + (boxes.length - 1) * gap, bx = (W - total) / 2, by = 470, bh = 116;
     text('THE GAP', 142, 190, `600 18px ${SANS}`, C.blue, 'left', ease(t / .5), 3); block(120, 177, 12, C.blue, ease(t / .5));
@@ -278,7 +279,7 @@ function build() {
   chap('02', 'Byte-exact with OpenSSL', 'scene2', 'scripts/demo.sh 2', [
     [.6, 'Official NIST SP 800-38A test vectors first.'],
     [/aes-128-ecb/, 'Then random requests: every result from the device is compared with OpenSSL.']],
-    { label: 'Correctness', fs: 20, step: .28, pauses: [[/^KAT/, .5], [/aes-128-ecb/, 1.4], [/^cross-check/, .5]], hold: 3,
+    { label: 'Correctness', fs: 20, step: .2, pauses: [[/^KAT/, .5], [/aes-128-ecb/, 1.2], [/^cross-check/, .5]], hold: 2.2,
       callouts: [{ re: /^KAT/, label: 'NIST vectors', color: C.pass }, { re: /^cross-check/, label: 'device == OpenSSL', color: C.pass }] });
   chap('03', 'Applications do not change', 'scene3', 'scripts/demo.sh 3', [
     [.6, 'Programs use the standard QNX qcrypto API.'],
@@ -289,7 +290,6 @@ function build() {
   // under the hood: real code, cut from the sources by build.js
   const spots = [
     ['Least privilege', 'After start-up the driver keeps exactly two abilities, I/O and interrupts, locks them, and stops being root.', D.code.priv, [/AID_IO|AID_INTERRUPT/, /AID_EOL\);$/]],
-    ['No late DMA', 'A request that times out may still be written by the device later. The driver stops using the device instead of risking it.', D.code.late, [/broken = 1/]],
     ['Safe retry', 'The plugin reconnects and retries once. That is safe because a failed request changes neither the IV nor the output.', D.code.retry, [/Retrying is safe|changes neither/]],
   ];
   const SP = 6.0;
@@ -311,27 +311,38 @@ function build() {
     [/exited \(status 139/, 'The supervisor restarts the driver, which reclaims the old device sessions. The plugin reconnects.'],
     [/^[0-9a-f]{64}\s+update/, 'Both hashes match: the installed image is bit-exact.'],
     [/REJECTED/, 'One flipped byte, and the update is rejected before anything is written.']],
-    { label: 'OTA', fs: 19, step: .26, pauses: [[/^authenticated/, 1.2], [/^decrypting/, .9], [/MiB decrypted/, .55], [/^>>>/, 1.1], [/^installed/, .5], [/exited \(status 139/, 1.3], [/^[0-9a-f]{64}\s+update/, 2.1], [/^>>> flip|^REJECTED/, 1.4], [/^ls:/, .5]], hold: 3.5,
+    { label: 'OTA', fs: 19, step: .26, pauses: [[/^authenticated/, 1.2], [/^decrypting/, .9], [/MiB decrypted/, .55], [/^>>>/, 1.1], [/^installed/, .5], [/exited \(status 139/, 1.3], [/^[0-9a-f]{64}\s+update/, 2.1], [/^>>> flip|^REJECTED/, 1.4], [/^ls:/, .5]], hold: 2.5,
       callouts: [{ re: /^authenticated/, label: 'verified first', color: C.pass }, { re: /reclaimed/, label: 'stale session reclaimed' }, { re: /installed\.img$/, label: 'bit-exact', delay: .6 }, { re: /^REJECTED/, label: 'nothing written', color: C.bad }] });
   chap('05', 'Production start-up with QNX SLM', 'scene8', 'scripts/demo.sh 8', [
     [.6, 'In a real system, the System Launch and Monitor starts the driver.'],
     [/round trip\s+50/, 'An application keeps encrypting while the driver is killed twice.'],
     [/terminated by uncaught signal 11/, 'SLM restarts it every time. 150 of 150 requests succeed.'],
     [/slmctl stop/, 'An orderly stop destroys the sessions and resets the device.']],
-    { label: 'SLM', fs: 19, step: .16, pauses: [[/^crw/, 1.6], [/round trip\s+50/, 1.3], [/^>>> slay/, 1.0], [/round trip\s+1/, 1.0], [/^150 round/, .8], [/^slm:/, .7], [/^>>> slmctl/, 1.0], [/^ls:/, .6]], hold: 3.5,
+    { label: 'SLM', fs: 19, step: .16, pauses: [[/^crw/, 1.6], [/round trip\s+50/, 1.3], [/^>>> slay/, 1.0], [/round trip\s+1/, 1.0], [/^150 round/, .8], [/^slm:/, .7], [/^>>> slmctl/, 1.0], [/^ls:/, .6]], hold: 2.5,
       callouts: [{ re: /<SLM:repair/, label: 'restart policy' }, { re: /^150 round trips/, label: '0 failed', color: C.pass }, { re: /signal 9$/, label: 'restarted by SLM' }] });
   chap('06', 'Hostile clients, fuzzed', 'scene6', 'scripts/demo.sh 6', [
     [.6, 'Every client is untrusted: malformed messages, session abuse, combine messages, concurrency. Quotas per fd and per process.'],
     [/^\[(PASS|FAIL)\] F1/, 'A fuzzer sends random traffic and checks five invariants: no hang, correct results, no restart, no leak, still serving.'],
     [/^sessions open/, 'Every failure mode is documented with the test that shows it: docs/SAFETY.md.']],
-    { label: 'Robustness', fs: 18, step: .24, pauses: [[/^\[PASS\] S7 /, .6], [/combine message with 16/, 1.2], [/^\[PASS\] C2/, 1.0], [/^\[(PASS|FAIL)\] F1/, 2.0], [/^sessions open/, 1.6]], hold: 3.5,
+    { label: 'Robustness', fs: 18, step: .24, pauses: [[/^\[PASS\] S7 /, .6], [/combine message with 16/, 1.2], [/^\[PASS\] C2/, 1.0], [/^\[(PASS|FAIL)\] F1/, 2.0], [/^sessions open/, 1.6]], hold: 2.5,
       callouts: [{ re: /hog got 64/, label: 'quota holds' }, { re: /4000 parts rejected/, label: 'driver alive', color: C.pass }, { re: /^summary: 5 pass/, label: '100 000 fuzzed messages', color: C.pass }] });
 
-  chap('07', 'The same driver on Arm', 'scenearm', 'scripts/demo-aarch64.sh 1 2', [
+  // the learned guard (scene 9), shortened to what the story needs; every line is from the recording
+  D.scene9g = D.scene9.filter(r => !/^\[PASS\] selftest|^vcabuse churn|^vcabuse hoard: done|^--- vcdemo/.test(r.s))
+    .map(r => { let x = r.s.replace(/ {4,}/g, '   '); if (x.length > 92) x = x.slice(0, x.lastIndexOf(' ', 89)) + ' …'; return { ...r, s: x }; });
+  chap('07', 'AI that can only take privileges away', 'scene9g', 'scripts/demo.sh 9', [
+    [.6, 'Quotas stop crude abuse. Abuse within the quotas needs judgement: vcguard learns normal use, on the QNX target.'],
+    [/^KAT: 2 failed/, 'Without containment, four processes hoard every device session, and a new client fails.'],
+    [/^KAT: 0 failed/, 'With vcguard, the driver revokes the hoarders\' sessions. The new client passes.'],
+    [/^\s+why:/, 'Every alert says why. The driver lets the guard tighten limits, never loosen them. It runs as uid 101, not root.']],
+    { label: 'vcguard', fs: 17, step: .13, pauses: [[/^--- without/, .6], [/^KAT: 2/, 2.2], [/^--- with containment/, 1.0], [/^KAT: 0/, 2.4], [/^--- vcguard/, 1.2], [/^300 round/, .6]], hold: 4,
+      callouts: [{ re: /^KAT: 2 failed/, label: 'starved', color: C.bad }, { re: /^KAT: 0 failed/, label: 'contained', color: C.pass }, { re: /vcguard\s+101/, label: 'not root' }] });
+
+  chap('08', 'The same driver on Arm', 'scenearm', 'scripts/demo-aarch64.sh 1 2', [
     [.6, 'QNX OS 8.0 for AArch64 on the QEMU virt machine. There is no PCI here: the device sits on virtio-mmio.'],
     [/^virtio-mmio/, 'Only the transport layer changes. Start-up, least privilege and interrupts are the same code.'],
     [/^KAT/, 'Same checks, same results. All demo scenes and one million fuzzed messages pass on Arm too.']],
-    { label: 'AArch64', title: 'QNX OS 8.0  ·  aarch64le (QEMU virt)', fs: 19, step: .16, pauses: [[/aarch64le$/, 1.4], [/^crw/, 1.0], [/^virtio-mmio/, 2.0], [/^\[PASS\] F\.2\.5/, .8], [/^cross-check/, .6]], hold: 3,
+    { label: 'AArch64', title: 'QNX OS 8.0  ·  aarch64le (QEMU virt)', fs: 19, step: .16, pauses: [[/aarch64le$/, 1.4], [/^crw/, 1.0], [/^virtio-mmio/, 2.0], [/^\[PASS\] F\.2\.5/, .8], [/^cross-check/, .6]], hold: 2.2,
       callouts: [{ re: /aarch64le$/, label: 'Arm, 64-bit' }, { re: /^virtio-mmio/, label: 'no PCI needed' }, { re: /^cross-check/, label: 'device == OpenSSL', color: C.pass }] });
 
   // outro
@@ -339,7 +350,7 @@ function build() {
     const a = ease(t / .8);
     if (WORD) { const ww = 380, wh = ww * WORD.height / WORD.width; g.save(); g.globalAlpha = a; g.drawImage(WORD, 120, 215 - wh / 2, ww, wh); g.restore(); }
     text('Open source  ·  Apache-2.0  ·  QNX OS 8.0', 120, 330, `400 28px ${SANS}`, C.soft, 'left', a);
-    const items = [['Shipped', 'virtio-crypto driver for x86_64 (PCI) and AArch64 (virtio-mmio), qcrypto plugin, crash recovery, SLM start-up, failure-mode analysis, fuzzer.'],
+    const items = [['Shipped', 'virtio-crypto driver for x86_64 (PCI) and AArch64 (virtio-mmio), qcrypto plugin, crash recovery, SLM start-up, a learned tighten-only guard, failure-mode analysis, fuzzer.'],
       ['Next', 'QNX Hypervisor guests with device-tree discovery, SMMU isolation, AES-GCM, and key handles so keys never leave the secure element.']];
     items.forEach(([h, b], i) => { const aa = ease((t - .8 - i * .7) / .6), yy = 470 + i * 170;
       g.save(); g.globalAlpha *= aa; g.fillStyle = i ? C.dim : C.blue; g.fillRect(120, yy - 30, 3, 120); g.restore();

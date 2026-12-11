@@ -1,10 +1,10 @@
-vcguard: 1757 windows from normal clients: 1648 for training, 109 for calibration (split by process, seed 1)
+vcguard: 758 windows from normal clients: 553 for training, 205 for calibration (split by process, seed 1)
 vcguard: 16-8-3-8-16 autoencoder, 339 parameters, 300 epochs
-  epoch   0  mean reconstruction error 0.3568
-  epoch 100  mean reconstruction error 0.0186
-  epoch 200  mean reconstruction error 0.0093
-  epoch 299  mean reconstruction error 0.0085
-vcguard: thresholds (1.5 x highest calibration score): autoencoder 1.362, max-|z| 8.75, Mahalanobis 15.852
+  epoch   0  mean reconstruction error 0.5533
+  epoch 100  mean reconstruction error 0.0397
+  epoch 200  mean reconstruction error 0.0268
+  epoch 299  mean reconstruction error 0.0203
+vcguard: thresholds (1.5 x highest calibration score): autoencoder 1.057, max-|z| 16.42, Mahalanobis 24.917
 vcguard: wrote vcguard.model (model version 1)
-model version 1, window 500 ms, 16-8-3-8-16 autoencoder, 339 parameters, threshold 1.362
+model version 1, window 500 ms, 16-8-3-8-16 autoencoder, 339 parameters, threshold 1.057
 features: messages ciphers creates destroys opens abandoned rejected quota-hits failed error-ratio churn request-size sessions-held priority high-priority-share threads

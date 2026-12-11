@@ -1,14 +1,14 @@
 === trained without vcota
-program      windows |                    | autoencoder | Mahalanobis        | rules              | max-|z|            | errors>50%
-vcdemo           269 |    0%     0 of 5    |          0% |    0%     0 of 5    |    0%     0 of 5    |    0%     0 of 5    |         0%
-vctest            21 |    0%     0 of 2    |          0% |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |         0%
-vcota             19 |    0%     0 of 2    |          0% |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |         0%
+program      windows |                    | autoencoder | Mahalanobis        | rules              | max-|z|            | rules OR max-|z|   | errors>50%
+vcdemo            98 |    0%     0 of 5    |          0% |    0%     0 of 5    |    0%     0 of 5    |    0%     0 of 5    |    0%     0 of 5    |         0%
+vctest             9 |    0%     0 of 2    |          0% |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |         0%
+vcota             10 |    0%     0 of 2    |          0% |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |         0%
 x%: share of the program's windows flagged; a of b: processes contained under the evidence
 program; a program at 4 is a suspect, and its new processes are contained when they first
 === trained without vctest
-program      windows |                    | autoencoder | Mahalanobis        | rules              | max-|z|            | errors>50%
-vcdemo           269 |    0%     0 of 5    |          0% |    0%     0 of 5    |    0%     0 of 5    |    0%     0 of 5    |         0%
-vctest            21 |  100%     2 of 2    |          4% |  100%     2 of 2    |    0%     0 of 2    |    4%     0 of 2    |         0%
-vcota             19 |    0%     0 of 2    |          0% |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |         0%
+program      windows |                    | autoencoder | Mahalanobis        | rules              | max-|z|            | rules OR max-|z|   | errors>50%
+vcdemo            98 |    0%     0 of 5    |          0% |    0%     0 of 5    |    0%     0 of 5    |    0%     0 of 5    |    0%     0 of 5    |         0%
+vctest             9 |   88%     2 of 2    |         88% |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |         0%
+vcota             10 |    0%     0 of 2    |          0% |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |    0%     0 of 2    |         0%
 x%: share of the program's windows flagged; a of b: processes contained under the evidence
 program; a program at 4 is a suspect, and its new processes are contained when they first

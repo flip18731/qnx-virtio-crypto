@@ -1,0 +1,33 @@
+1796982873.426415	
+1796982873.438438	[1;36m=== 9. A learned guard: abuse within the limits is contained, a normal client keeps working ===[0m
+1796982873.439130	[PASS] canaries: 64 sessions held 11.1x, rejected burst 4.6x, churn without cipher work 2.1x the threshold
+1796982873.439793	[PASS] selftest: non-finite and out-of-range inputs score finite (autoencoder <= bound 198.3) and are
+1796982873.440346	--- without containment (report only): a new client while 4 hoarders hold the device
+1796982873.440738	>>> a new client starts while the hoarders hold the device
+1796982873.440871	KAT: 2 failed
+1796982873.441045	--- with containment
+1796982873.441497	vcabuse churn: done, 449 request(s) refused by a quota or rate limit
+1796982873.441903	vcabuse hoard: pid 80375835 holds 64 session(s), then refused
+1796982873.442580	vcabuse hoard: pid 80375836 holds 64 session(s), then refused
+1796982873.443000	vcabuse hoard: pid 80375837 holds 64 session(s), then refused
+1796982873.443457	vcabuse hoard: pid 80375838 holds 63 session(s), then refused
+1796982873.443842	>>> a new client starts while the hoarders hold the device
+1796982873.443917	KAT: 0 failed
+1796982873.444191	clients        : 9 tracked, 4 limited by a monitor, 0 untracked opens
+1796982873.444543	vcabuse hoard: done, 16 request(s) refused by a quota or rate limit
+1796982873.444816	--- the guard runs as uid 101, not root
+1796982873.445398	80314390 ./vcguard                                                                               101 
+1796982873.445467	--- vcguard
+1796982873.445886	         why: normal if usual: request-size 0 (usual 2.45e+03), opens 2.0x usual, destroys 3.4x usual
+1796982873.446672	vcguard: pid 80343065 (ab-churn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+1796982873.447011	         why: normal at abandoned 0.1388 (now 1)
+1796982873.447354	         why: normal at sessions-held 12.72 (now 64)
+1796982873.448153	vcguard: pid 80375835 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+1796982873.448500	         why: normal at sessions-held 12.72 (now 64)
+1796982873.449281	vcguard: pid 80375836 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+1796982873.449627	         why: normal at sessions-held 12.72 (now 64)
+1796982873.450410	vcguard: pid 80375837 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+1796982873.450755	         why: normal at sessions-held 12.53 (now 63)
+1796982873.451532	vcguard: pid 80375838 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+1796982873.451745	--- vcdemo (normal client)
+1796982873.451941	300 round trips, 0 failed

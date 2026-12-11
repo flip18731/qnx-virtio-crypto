@@ -46,11 +46,16 @@ data)
      # legitimate high-priority clients and status readers are normal too
      for i in 1 2 3; do on -p 40 ./vcdemo check > /dev/null; on -p 30 ./vcdemo loop 100 > /dev/null; cat /dev/vcrypto > /dev/null; done
      on -p 25 ./vctest cross 40 > /dev/null; cat /dev/vcrypto > /dev/null
+     # any program that reads the status page (grep, head, a monitoring script) is normal
+     for i in 1 2 3; do grep -E 'clients|sessions' /dev/vcrypto > /dev/null; head -3 /dev/vcrypto > /dev/null; ./vcdemo loop 20 > /dev/null; done
+     # slow clients: one round trip per second, alone and next to busy ones
+     VCDEMO_PACE_MS=1000 ./vcdemo loop 15 > /dev/null & A=\$!; VCDEMO_PACE_MS=700 ./vcdemo loop 15 > /dev/null; ./vcdemo loop 150 > /dev/null; wait \$A
      sleep 1.5; kill \$G; sleep 0.2; wc -l train.csv
      on -p 50 ./vcguard record test.csv > /dev/null & G=\$!; sleep 1.5
      ./vcdemo loop 250 > /dev/null; ./vctest cross 50 > /dev/null; ./vcdemo check > /dev/null; ./vctest kat > /dev/null
      ./vcota install k u.s out.img > /dev/null; ./vcdemo loop 150 > /dev/null & ./vcota install k u.s out.img > /dev/null; wait \$!
      on -p 40 ./vcdemo check > /dev/null; cat /dev/vcrypto > /dev/null; on -p 30 ./vcdemo loop 120 > /dev/null
+     grep -c . /dev/vcrypto > /dev/null; tail -2 /dev/vcrypto > /dev/null
      for m in churn squat scan fds hoard prio; do cp vcabuse ab-\$m; ./ab-\$m \$m 6 > /dev/null; rm ab-\$m; done
      ./vcfuzz 4000 7 2 > /dev/null; ./vcadv malformed > /dev/null; ./vcadv session > /dev/null; ./vcadv io > /dev/null
      sleep 1.5; kill \$G; wc -l test.csv; rm -f u.img u.s out.img k" ;;
@@ -104,11 +109,18 @@ level2)
      sleep 8; echo '--- after'; pidin -p ab-churn -f abhp | head -3; wait \$A; rm ab-churn; kill \$G; sleep 0.3
      echo '--- vcguard'; grep -E 'contained|demoted' guard.log" ;;
 rollback)
-  # version 2 loaded once; version 1 afterwards is refused
-  r "rm -f rb.state; ./vcguard train train.csv v2.model 2 > /dev/null
+  # version 2 loaded once; version 1 afterwards is refused - by the state file, and by the
+  # driver even when the state file is deleted; a fresh driver started with -V 2 refuses it too
+  r "$fresh; rm -f rb.state; ./vcguard train train.csv v2.model 2 > /dev/null
      VCGUARD_STATE=rb.state ./vcguard run v2.model -n > /dev/null 2>&1 & G=\$!; sleep 1; kill \$G
      echo '>>> start with the older model version 1'; VCGUARD_STATE=rb.state ./vcguard run vcguard.model -n; echo exit \$?
-     rm -f v2.model rb.state" ;;
+     echo '>>> again, with the state file deleted'; rm -f rb.state; VCGUARD_STATE=rb.state ./vcguard run vcguard.model -n; echo exit \$?
+     grep monitor /dev/vcrypto
+     for p in \$(pidin -f aA | grep vcrypto-supervise | grep -v grep | cut -c1-8); do kill \$p; done; sleep 1.5
+     echo '>>> a fresh driver started with -V 2 (root-owned start-up configuration)'
+     ./vcrypto-supervise.sh -v -U 100:100 -G 101 -V 2 > sup.log 2>&1 & sleep 2
+     rm -f rb.state; VCGUARD_STATE=rb.state ./vcguard run vcguard.model -n; echo exit \$?
+     rm -f v2.model rb.state; $fresh" ;;
 live)
   # the guard contains abusive clients while a normal client keeps working
   r "$fresh; on -p 50 ./vcguard run guard.model -k 2 $G > guard.log 2>&1 & G=\$!; sleep 2

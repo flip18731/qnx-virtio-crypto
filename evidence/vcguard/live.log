@@ -1,67 +1,48 @@
-vcabuse churn: done, 334 request(s) refused by a quota or rate limit
-vcabuse hoard: pid 53358619 holds 64 session(s), then refused
-vcabuse hoard: pid 53358620 holds 64 session(s), then refused
-vcabuse hoard: pid 53358621 holds 64 session(s), then refused
-vcabuse hoard: pid 53358622 holds 63 session(s), then refused
+vcabuse churn: done, 452 request(s) refused by a quota or rate limit
+vcabuse hoard: pid 75542555 holds 64 session(s), then refused
+vcabuse hoard: pid 75542556 holds 64 session(s), then refused
+vcabuse hoard: pid 75542557 holds 64 session(s), then refused
+vcabuse hoard: pid 75542558 holds 63 session(s), then refused
 >>> a new client starts while the hoarders hold the device
 KAT: 0 failed
-sessions open  : 5
+sessions open  : 4
 clients        : 9 tracked, 4 limited by a monitor, 0 untracked opens
-monitor        : polling
+monitor        : polling, model version >= 1
 vcabuse hoard: done, 16 request(s) refused by a quota or rate limit
 --- the guard runs as uid 101, not root
-53297174 ./vcguard                                                                               101 
+75481110 ./vcguard                                                                               101 
 --- vcguard
-vcguard: model v1 loaded (339 parameters, threshold 1.362), watching /dev/vcrypto, containing at evidence
+vcguard: model v1 loaded (339 parameters, threshold 1.057), watching /dev/vcrypto, containing at evidence
          2 (+1 per anomalous window, -0.5 per normal one)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 7.3 x threshold  evidence 1.0
-         why: normal if usual: ciphers 0.0x usual, request-size 0 (usual 1.94e+03)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 9.0 x threshold  evidence 2.0
-         why: most unusual: messages 28.7x usual, request-size 0 (usual 1.94e+03), ciphers 0.0x usual, opens 0.0x usual
-vcguard: pid 53325849 (ab-churn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 4.4 x threshold  evidence 3.0
-         why: most unusual: request-size 0 (usual 1.94e+03), messages 1.2x usual, opens 0.0x usual, sessions-held 1 (usual 0.919)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 3.5 x threshold  evidence 4.0
-         why: normal at ciphers 0.2x usual (now 0.0x)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 3.3 x threshold  evidence 5.0
-         why: normal at ciphers 0.2x usual (now 0.0x)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 3.3 x threshold  evidence 6.0
-         why: normal at ciphers 0.2x usual (now 0.0x)
-vcguard: pid 53325849 (ab-churn) contained, level 2: 5 requests/s (enforced by the driver, other clients unaffected)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 3.5 x threshold  evidence 7.0
-         why: normal at ciphers 0.2x usual (now 0.0x)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 3.5 x threshold  evidence 8.0
-         why: normal at ciphers 0.2x usual (now 0.0x)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 3.3 x threshold  evidence 9.0
-         why: normal at ciphers 0.2x usual (now 0.0x)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 3.4 x threshold  evidence 10.0
-         why: normal at ciphers 0.2x usual (now 0.0x)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 3.4 x threshold  evidence 11.0
-         why: normal at ciphers 0.2x usual (now 0.0x)
-vcguard: ANOMALY pid 53325849 (ab-churn) score 21.1 x threshold  evidence 12.0
-         why: normal if usual: abandoned 1 (usual 0), ciphers 0.0x usual
-vcguard: ANOMALY pid 53358619 (ab-hoard) score 1.2 x threshold  evidence 1.0
-         why: normal at destroys 0.3x usual (now 0.0x)
-vcguard: ANOMALY pid 53358620 (ab-hoard) score 1.0 x threshold  evidence 1.0
-         why: normal at request-size 0.6052 (now 0)
-vcguard: ANOMALY pid 53358619 (ab-hoard) score 47.8 x threshold  evidence 2.0
-         why: most unusual: quota-hits 4 (usual 0), sessions-held 64 (usual 0.919), creates 18.7x usual, request-size 0 (usual 1.94e+03)
-vcguard: pid 53358619 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
-vcguard: ANOMALY pid 53358620 (ab-hoard) score 47.9 x threshold  evidence 2.0
-         why: most unusual: quota-hits 4 (usual 0), sessions-held 64 (usual 0.919), creates 19.7x usual, request-size 0 (usual 1.94e+03)
-vcguard: pid 53358620 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
-vcguard: ANOMALY pid 53358621 (ab-hoard) score 48.0 x threshold  evidence 1.0
-         why: most unusual: quota-hits 4 (usual 0), sessions-held 64 (usual 0.919), creates 20.6x usual, request-size 0 (usual 1.94e+03)
-vcguard: ANOMALY pid 53358622 (ab-hoard) score 22.6 x threshold  evidence 1.0
-         why: most unusual: sessions-held 63 (usual 0.919), creates 20.3x usual, request-size 0 (usual 1.94e+03), opens 8.0x usual
-vcguard: ANOMALY pid 53358621 (ab-hoard) score 20.8 x threshold  evidence 2.0
-         why: normal at sessions-held 8.804 (now 64)
-vcguard: pid 53358621 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
-vcguard: ANOMALY pid 53358622 (ab-hoard) score 20.8 x threshold  evidence 2.0
-         why: normal at sessions-held 8.679 (now 63)
-vcguard: pid 53358622 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
-vcguard: ANOMALY pid 53379098 (?) score 32.4 x threshold  evidence 1.0
-         why: normal if usual: rejected 2 (usual 0), error-ratio 0.4 (usual 0)
+vcguard: ANOMALY pid 75509785 (ab-churn) score 2.0 x threshold  evidence 1.0
+         why: most unusual: messages 1.6x usual, sessions-held 0 (usual 0.881)
+vcguard: ANOMALY pid 75509785 (ab-churn) score 9.1 x threshold  evidence 2.0
+         why: most unusual: messages 31.3x usual, request-size 0 (usual 2.45e+03), destroys 162.4x usual, creates 162.1x usual
+vcguard: pid 75509785 (ab-churn) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: ANOMALY pid 75509785 (ab-churn) score 3.4 x threshold  evidence 3.0
+         why: most unusual: request-size 0 (usual 2.45e+03), priority 10 (usual 12.7), destroys 1.2x usual, opens 0.0x usual
+vcguard: ANOMALY pid 75509785 (ab-churn) score 12.5 x threshold  evidence 1.0
+         why: normal at abandoned 0.1388 (now 1)
+vcguard: ANOMALY pid 75542555 (ab-hoard) score 28.3 x threshold  evidence 1.0
+         why: most unusual: quota-hits 4 (usual 0), sessions-held 64 (usual 0.881), error-ratio 0.05882 (usual 0.00145), creates 10.0x usual
+vcguard: ANOMALY pid 75542556 (ab-hoard) score 28.3 x threshold  evidence 1.0
+         why: most unusual: quota-hits 4 (usual 0), sessions-held 64 (usual 0.881), error-ratio 0.05882 (usual 0.00145), creates 10.0x usual
+vcguard: ANOMALY pid 75542557 (ab-hoard) score 28.3 x threshold  evidence 1.0
+         why: most unusual: quota-hits 4 (usual 0), sessions-held 64 (usual 0.881), error-ratio 0.05882 (usual 0.00145), creates 10.0x usual
+vcguard: ANOMALY pid 75542558 (ab-hoard) score 12.2 x threshold  evidence 1.0
+         why: most unusual: sessions-held 63 (usual 0.881), creates 9.8x usual, churn 1 (usual 0.16), ciphers 0.0x usual
+vcguard: ANOMALY pid 75542555 (ab-hoard) score 11.4 x threshold  evidence 2.0
+         why: normal at sessions-held 12.72 (now 64)
+vcguard: pid 75542555 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: ANOMALY pid 75542556 (ab-hoard) score 11.4 x threshold  evidence 2.0
+         why: normal at sessions-held 12.72 (now 64)
+vcguard: pid 75542556 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: ANOMALY pid 75542557 (ab-hoard) score 11.4 x threshold  evidence 2.0
+         why: normal at sessions-held 12.72 (now 64)
+vcguard: pid 75542557 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
+vcguard: ANOMALY pid 75542558 (ab-hoard) score 11.4 x threshold  evidence 2.0
+         why: normal at sessions-held 12.53 (now 63)
+vcguard: pid 75542558 (ab-hoard) contained, level 1: 1 session, 50 requests/s (enforced by the driver, other clients unaffected)
 --- vcdemo (normal client)
 round trip  300: ok (0 failed so far)
 300 round trips, 0 failed

@@ -1,3 +1,11 @@
 >>> start with the older model version 1
 vcguard: REJECTED: model version 1 is older than version 2 loaded before (rollback)
 exit 1
+>>> again, with the state file deleted
+vcguard: REJECTED by the driver: model version 1 is older than the minimum it holds (rollback)
+exit 1
+clients        : 3 tracked, 0 limited by a monitor, 0 untracked opens
+monitor        : polling, model version >= 2
+>>> a fresh driver started with -V 2 (root-owned start-up configuration)
+vcguard: REJECTED by the driver: model version 1 is older than the minimum it holds (rollback)
+exit 1

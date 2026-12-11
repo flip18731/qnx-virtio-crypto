@@ -20,6 +20,9 @@
  *     "VCOTA1\0\0" | u64 image length (LE) | IV (16) | AES-256-CBC(PKCS#7) ciphertext | HMAC-SHA256 (32)
  * The HMAC covers everything before it. Nothing is decrypted before the HMAC
  * has been checked, and a failed install never leaves a partial OUT behind.
+ * The decrypt pass reads the file a second time, so it computes the HMAC again
+ * over exactly the bytes it decrypts: if the file was changed between the two
+ * passes, OUT.part is deleted and OUT never appears.
  *
  * This is a demo of the crypto path, not a complete OTA system: real systems
  * also sign the manifest with an asymmetric key, protect against rollback,
@@ -187,7 +190,7 @@ static int cmd_install(const char *keys, const char *in, const char *out)
 
     /* 1. authenticate everything before decrypting anything */
     key_t_ mk, dk;
-    qcrypto_ctx_t *m = NULL, *c = NULL;
+    qcrypto_ctx_t *m = NULL, *c = NULL, *m2 = NULL;
     int r = key_open(&mk, "sw", k + 32, 32);
     if (!r) r = qcrypto_mac_request("hmac-sha256", "sw", 0, &m);
     if (!r) r = qcrypto_mac_init(m, mk.key);
@@ -217,18 +220,23 @@ static int cmd_install(const char *keys, const char *in, const char *out)
     qcrypto_cipher_args_t a = { .action = QCRYPTO_CIPHER_DECRYPT, .iv = hdr + 16, .ivsize = 16,
                                 .padding = QCRYPTO_CIPHER_PADDING_PKCS7 };
     if (!r) r = qcrypto_cipher_init(c, dk.key, &a);
+    /* the second pass is authenticated again: these are the bytes that get decrypted */
+    if (!r) r = qcrypto_mac_request("hmac-sha256", "sw", 0, &m2);
+    if (!r) r = qcrypto_mac_init(m2, mk.key);
+    if (!r) r = qcrypto_mac_update(m2, hdr, HDRLEN);
     if (r) { fclose(fo); unlink(part); return die("decrypt setup (is devc-vcrypto running?)", r); }
     printf("decrypting on %s (tag hw)\n", qcrypto_plugin_name(c));
     fflush(stdout);
-    fseek(fi, HDRLEN, SEEK_SET);
+    if (fseek(fi, HDRLEN, SEEK_SET)) r = -1;
     uint64_t done = 0, next = 2 * MiB;
     /* VCOTA_FLASH_MS: simulated flash write time per 2 MiB, so that a demo can
        kill the driver while the install is still in progress */
     long flash_ms = getenv("VCOTA_FLASH_MS") ? atol(getenv("VCOTA_FLASH_MS")) : 0;
     size_t o;
-    for (uint64_t left = body; left; ) {
+    for (uint64_t left = body; left && !r; ) {
         size_t n = left < sizeof(buf) ? (size_t)left : sizeof(buf);
         if (fread(buf, 1, n, fi) != n) { r = -1; break; }
+        qcrypto_mac_update(m2, buf, n);
         o = sizeof(pt);
         if ((r = qcrypto_cipher_decrypt(c, buf, n, pt, &o))) break;
         fwrite(pt, 1, o, fo);
@@ -246,9 +254,22 @@ static int cmd_install(const char *keys, const char *in, const char *out)
         r = qcrypto_cipher_final(c, pt, &o);
         if (!r) { fwrite(pt, 1, o, fo); done += o; }
     }
+    int changed = 0;
+    if (!r) {
+        uint8_t mac2[MACLEN], want2[MACLEN];
+        size_t ml2 = sizeof(want2);
+        if (fread(mac2, 1, MACLEN, fi) != MACLEN || (r = qcrypto_mac_final(m2, want2, &ml2))) { if (!r) r = -1; }
+        else changed = !ct_equal(mac2, want2, MACLEN) || !ct_equal(mac2, mac, MACLEN);
+    }
     /* the image must be on stable storage before it gets its real name */
     int bad = ferror(fo) || fflush(fo) || fsync(fileno(fo));
     fclose(fi);
+    if (changed) {
+        fclose(fo);
+        unlink(part);
+        printf("REJECTED: the file changed after it was authenticated. %s removed, nothing installed.\n", part);
+        return 2;
+    }
     if (fclose(fo) || bad || r || done != imglen) {
         unlink(part);
         fprintf(stderr, "vcota: install failed (%s), %s removed\n", r > 0 ? qcrypto_strerror(r) : "I/O", part);
@@ -256,7 +277,7 @@ static int cmd_install(const char *keys, const char *in, const char *out)
     }
     /* 3. only a complete, verified image gets the real name */
     if (rename(part, out)) { unlink(part); return die(out, 0); }
-    qcrypto_release_ctx(c); qcrypto_release_ctx(m);
+    qcrypto_release_ctx(c); qcrypto_release_ctx(m); qcrypto_release_ctx(m2);
     key_close(&dk); key_close(&mk);
     memset(k, 0, sizeof(k));
     printf("installed %s: %llu bytes\n", out, (unsigned long long)done);

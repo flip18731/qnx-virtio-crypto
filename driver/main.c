@@ -4,7 +4,7 @@
  * A user-space resource manager that owns the device and publishes
  * /dev/vcrypto. Clients use devctl() (see include/vcrypto.h):
  *   DCMD_VCRYPTO_INFO, DCMD_VCRYPTO_SESSION_CREATE / _DESTROY, DCMD_VCRYPTO_CIPHER
- * and, for a monitor such as vcguard, DCMD_VCRYPTO_CLIENTS / _CLIENT_LIMIT.
+ * and, for a monitor such as vcguard, DCMD_VCRYPTO_CLIENTS / _CLIENT_LIMIT / _MODEL_MIN.
  * `cat /dev/vcrypto` prints a human-readable status page.
  *
  * Sessions belong to the open file descriptor (OCB): when a client closes the
@@ -69,6 +69,7 @@ static int      g_monitor_set;
    MONITOR_GRACE_S makes the driver more conservative, never less. */
 #define MONITOR_GRACE_S 5
 static unsigned g_failsafe;
+static uint32_t g_model_min;            /* oldest monitor model version accepted (-V, raise-only) */
 static int      g_monitor_seen, g_monitor_lost;
 static struct timespec g_monitor_last;
 
@@ -360,7 +361,7 @@ static int status_text(char *buf, size_t n)
         "device status  : %s\n"
         "services       : 0x%x%s\n"
         "cipher algos   : %s\n"
-        "max key / req  : %u bytes / %llu bytes\n"
+        "max key / req  : %u bytes / %llu bytes (device: %llu)\n"
         "sessions open  : %u\n"
         "requests       : %llu\n"
         "bytes          : %llu\n"
@@ -368,17 +369,20 @@ static int status_text(char *buf, size_t n)
         "interrupts     : %llu\n"
         "completions    : %llu by spin-poll, %llu after sleep\n"
         "clients        : %u tracked, %u limited by a monitor, %u untracked opens\n"
-        "monitor        : %s\n"
+        "monitor        : %s, model version >= %u\n"
         "uptime         : %ld s\n",
         where, g_dev.vp.irq,
         (g_dev.cfg.status & 1u) ? "ready" : "NOT READY",
         g_dev.cfg.crypto_services, (g_dev.cfg.crypto_services & 1u) ? " (cipher)" : "",
-        algos, g_dev.cfg.max_cipher_key_len, (unsigned long long)g_dev.cfg.max_size,
+        algos, g_dev.cfg.max_cipher_key_len,
+        (unsigned long long)(g_dev.cfg.max_size < VCRYPTO_MAX_DATA ? g_dev.cfg.max_size : VCRYPTO_MAX_DATA),
+        (unsigned long long)g_dev.cfg.max_size,
         g_dev.sessions_open, (unsigned long long)g_dev.requests,
         (unsigned long long)g_dev.bytes, (unsigned long long)g_dev.errors,
         (unsigned long long)g_dev.irq_count,
         (unsigned long long)g_dev.polled, (unsigned long long)g_dev.waited, ntracked, nlimited, g_untracked,
         !g_monitor_seen ? "none" : (!lost ? "polling" : g_failsafe ? "LOST (fail-safe quota in force)" : "LOST"),
+        (unsigned)g_model_min,
         (long)(now.tv_sec - g_start.tv_sec));
     pthread_mutex_unlock(&g_dev.lock);
     return len;
@@ -590,6 +594,24 @@ static int devctl_handler(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
         memset(&msg->o, 0, sizeof(msg->o));
         return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o));
     }
+    case DCMD_VCRYPTO_MODEL_MIN: {
+        if (!monitor_ok(ctp)) return EPERM;
+        if (inlen < sizeof(uint32_t)) return EINVAL;
+        uint32_t v;
+        memcpy(&v, data, sizeof(v));
+        if (v < g_model_min) {
+            log_info("monitor model version %u refused: older than %u (rollback)", (unsigned)v, (unsigned)g_model_min);
+            return EACCES;
+        }
+        if (v > g_model_min) {
+            log_info("monitor model version minimum raised from %u to %u", (unsigned)g_model_min, (unsigned)v);
+            g_model_min = v;
+        }
+        memset(&msg->o, 0, sizeof(msg->o));
+        msg->o.nbytes = sizeof(uint32_t);
+        memcpy(_DEVCTL_DATA(msg->o), &g_model_min, sizeof(uint32_t));
+        return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(uint32_t));
+    }
     default:
         return ENOSYS;
     }
@@ -600,7 +622,8 @@ static int devctl_checked(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
     int dcmd = (int)msg->i.dcmd;
     if (dcmd != DCMD_VCRYPTO_INFO && dcmd != DCMD_VCRYPTO_SESSION_CREATE &&
         dcmd != DCMD_VCRYPTO_SESSION_DESTROY && dcmd != DCMD_VCRYPTO_CIPHER &&
-        dcmd != DCMD_VCRYPTO_CLIENTS && dcmd != DCMD_VCRYPTO_CLIENT_LIMIT) {
+        dcmd != DCMD_VCRYPTO_CLIENTS && dcmd != DCMD_VCRYPTO_CLIENT_LIMIT &&
+        dcmd != DCMD_VCRYPTO_MODEL_MIN) {
         return ENOSYS;
     }
     /* Our requests are never part of a combine message: the devctl must start
@@ -703,7 +726,7 @@ static int parse_mmio(const char *arg, virtio_mmio_window_t *w)
 
 static void usage(const char *p)
 {
-    fprintf(stderr, "usage: %s [-v] [-d] [-i index] [-M mmio] [-p path] [-U uid[:gid]] [-G uid] [-F n] [-m mode]\n"
+    fprintf(stderr, "usage: %s [-v] [-d] [-i index] [-M mmio] [-p path] [-U uid[:gid]] [-G uid] [-F n] [-V n] [-m mode]\n"
                     "          [-s spins] [-t timeout_ms] [-P irq_prio]\n"
                     "  -v  verbose (log to stderr as well as slog2)\n"
                     "  -d  stay in the foreground (don't daemonize)\n"
@@ -716,6 +739,8 @@ static void usage(const char *p)
                     "      lower session quotas (root always is)\n"
                     "  -F  fail-safe: if a monitor that was polling stops for 5 s, new sessions\n"
                     "      are limited to this many per process until it is back (default off)\n"
+                    "  -V  oldest monitor model version accepted (rollback protection; a monitor\n"
+                    "      can raise it at run time, nothing can lower it; default 0)\n"
                     "  -m  permissions of the node (octal, default 0660)\n"
                     "  -s  completion spin budget after a kick (default 0 = interrupt only)\n"
                     "  -t  device timeout in ms; the driver exits after one (default 5000)\n"
@@ -732,7 +757,7 @@ int main(int argc, char *argv[])
     const char *path = VCRYPTO_PATH;
     char *end;
     g_dev.spin = 0;          /* interrupt-driven by default: no busy-waiting */
-    while ((opt = getopt(argc, argv, "vdi:M:p:U:G:F:m:s:t:P:")) != -1) {
+    while ((opt = getopt(argc, argv, "vdi:M:p:U:G:F:V:m:s:t:P:")) != -1) {
         switch (opt) {
         case 'v': g_verbose = 1; break;
         case 'd': foreground = 1; break;
@@ -749,6 +774,7 @@ int main(int argc, char *argv[])
             break;
         case 'G': g_monitor_uid = (uid_t)strtoul(optarg, NULL, 10); g_monitor_set = 1; break;
         case 'F': g_failsafe = (unsigned)strtoul(optarg, NULL, 0); break;
+        case 'V': g_model_min = (uint32_t)strtoul(optarg, NULL, 0); break;
         case 'm': mode = (mode_t)strtoul(optarg, NULL, 8) & 0777; break;
         case 's': g_dev.spin = (unsigned)strtoul(optarg, NULL, 0); break;
         case 't': g_dev.timeout_ms = (unsigned)strtoul(optarg, NULL, 0); break;

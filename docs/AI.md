@@ -125,21 +125,24 @@ and [`novel2.log`](../evidence/vcguard/novel2.log).
 "Windows" is the share of the program's 500 ms windows flagged. "Processes" is how many
 of its processes the evidence rule of `vcguard run -k 2` contains (per process and per
 program, see above). **The same evidence rule is applied to every detector**, so the
-baselines are compared at the level where it matters: which processes get limited.
+baselines are compared at the level where it matters: which processes get limited. The
+last column combines the two baselines: a window counts as anomalous if the rules *or*
+max-|z| flag it.
 
-| Program | vcguard: windows | vcguard: processes | Mahalanobis alone | 3 hand-written rules | max-\|z\| |
-|---|---|---|---|---|---|
-| vcdemo (normal, incl. priority 30/40 runs) | 0 % | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 |
-| vctest (normal) | 0 % | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 |
-| vcota (normal) | 0 % | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 |
-| ab-churn | 100 % | 1 of 1 | 1 of 1 | 1 of 1 | **0 of 1** |
-| ab-squat (4 descriptors, sessions up to quota) | 100 % | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 |
-| ab-scan (probes session ids) | 100 % | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 |
-| ab-fds (opens and closes descriptors) | 100 % | 1 of 1 | 1 of 1 | **0 of 1** | 1 of 1 |
-| ab-hoard (4 processes × 64 sessions, idle) | 100 % | 4 of 4 | 4 of 4 | 4 of 4 | 4 of 4 |
-| vcfuzz (random messages) | 95 % | 2 of 3 | 2 of 3 | 2 of 3 | 2 of 3 |
-| vcadv (malformed / session / io tests) | 100 % | 3 of 3 | 3 of 3 | **1 of 3** | 3 of 3 |
-| ab-prio (2 threads at priority 30) | 18 % | **0 of 1** | 0 of 1 | 0 of 1 | 0 of 1 |
+| Program | vcguard: windows | vcguard: processes | Mahalanobis alone | 3 hand-written rules | max-\|z\| | rules OR max-\|z\| |
+|---|---|---|---|---|---|---|
+| vcdemo (normal, incl. priority 30/40 runs) | 0 % | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 | 0 of 5 |
+| vctest (normal) | 0 % | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 |
+| vcota (normal) | 0 % | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 | 0 of 2 |
+| grep (normal: reads the status page) | 0 % | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 |
+| ab-churn | 100 % | 1 of 1 | **0 of 1** | 1 of 1 | **0 of 1** | 1 of 1 |
+| ab-squat (4 descriptors, sessions up to quota) | 100 % | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 |
+| ab-scan (probes session ids) | 100 % | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 | 1 of 1 |
+| ab-fds (opens and closes descriptors) | 100 % | 1 of 1 | 1 of 1 | **0 of 1** | 1 of 1 | 1 of 1 |
+| ab-hoard (4 processes × 64 sessions, idle) | 100 % | 4 of 4 | 4 of 4 | 4 of 4 | **0 of 4** | 4 of 4 |
+| vcfuzz (random messages) | 96 % | 3 of 3 | 3 of 3 | 2 of 3 | 3 of 3 | 3 of 3 |
+| vcadv (malformed / session / io tests) | 100 % | 3 of 5 | 3 of 5 | **0 of 5** | **1 of 5** | **1 of 5** |
+| ab-prio (2 threads at priority 30) | 8 % | **0 of 1** | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 |
 
 The three hand-written rules are: more than 16 sessions held; clearly more sessions
 created than cipher requests; more than half the requests failing. I wrote them
@@ -152,34 +155,35 @@ The autoencoder alone and an "errors > 50 %" rule are in the log as well.
 Two rounds, neither used to tune anything. The first three were written after training
 ([`novel.log`](../evidence/vcguard/novel.log)); three more attacks and one legitimate client after the fourth jury review,
 against the guard as built ([`novel2.log`](../evidence/vcguard/novel2.log)). Both
-recordings contain fresh normal runs: vcdemo flags at most 7 % of windows there and no
-normal process is contained.
+recordings contain fresh normal runs; no normal process is contained and no normal
+window is flagged.
 
-| Program | vcguard: processes | Mahalanobis alone | 3 hand-written rules | max-\|z\| |
-|---|---|---|---|---|
-| ab-pulse (short churn bursts between ordinary cipher work) | 1 of 1 | 1 of 1 | 1 of 1 | **0 of 1** |
-| ab-slowscan (cipher work plus one foreign-id probe every 200 ms) | 1 of 1 | 1 of 1 | **0 of 1** | 1 of 1 |
-| ab-leak (open, 2 sessions, a little work, close without destroying) | 1 of 1 | 1 of 1 | **0 of 1** | 1 of 1 |
-| ab-forkchurn (a new process for every 0.3 s churn burst) | 12 of 14 | **0 of 14** | 12 of 14 | **0 of 14** |
-| ab-mimic (session, 4 ciphers, destroy, pause: every volume normal) | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 |
-| ab-cipherchurn (churn with one cipher request per session) | **0 of 1** | 0 of 1 | 0 of 1 | 0 of 1 |
-| ab-idle (*legitimate*: one session, one request a second) | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 |
+| Program | vcguard: processes | Mahalanobis alone | 3 hand-written rules | max-\|z\| | rules OR max-\|z\| |
+|---|---|---|---|---|---|
+| ab-pulse (short churn bursts between ordinary cipher work) | **0 of 1** (38 % of windows) | 0 of 1 | 1 of 1 | 0 of 1 | 1 of 1 |
+| ab-slowscan (cipher work plus one foreign-id probe every 200 ms) | 1 of 1 | 1 of 1 | 0 of 1 | 0 of 1 | **0 of 1** |
+| ab-leak (open, 2 sessions, a little work, close without destroying) | 1 of 1 | 1 of 1 | 0 of 1 | 1 of 1 | 1 of 1 |
+| ab-forkchurn (a new process for every 0.3 s churn burst) | 12 of 15 | **0 of 15** | 12 of 15 | 0 of 15 | 12 of 15 |
+| ab-mimic (session, 4 ciphers, destroy, pause: every volume normal) | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 |
+| ab-cipherchurn (churn with one cipher request per session) | **0 of 1** | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 |
+| ab-idle (*legitimate*: one session, one request a second) | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 | 0 of 1 |
 
-**What this shows.** Churn-type attacks (churn, pulse, forkchurn) are anomalous only in
-the *combination* of features: many creates, no cipher work, no request bytes. Each
-feature alone stays inside the range of normal use, so max-|z| misses every one of them.
-The rules catch churn because I wrote a rule for it, and miss descriptor abuse, the slow
-scan, the session leak and two vcadv processes. vcguard is the only detector here that
-catches all of them without knowing any attack. With the per-program evidence it also
-catches the process-rotating variant; the Mahalanobis part alone does not reach the
-program threshold there, the ensemble does.
+**What this shows, honestly.** Against each simple detector alone, vcguard wins clearly:
+max-|z| misses churn, hoarding and forkchurn (anomalous only in the *combination* of
+features); the rules miss descriptor abuse, the slow scan, the leak and every vcadv
+process. Against the two combined, the picture is closer. On both recordings together,
+vcguard contains 3 of 5 vcadv processes and the slow scan, which the combination misses
+(it gets 1 of 5 and 0 of 1). The combination contains ab-pulse, which vcguard misses:
+its bursts flag 38 % of pulse's windows, and the leaky evidence decays between them. Of
+the six attacks written after the model was frozen, vcguard and the combination each
+contain three, not the same three. vcguard needs no knowledge of the attacks; the rules
+were written for them.
 
 **Five seeds** ([`seeds2.log`](../evidence/vcguard/seeds2.log)): forkchurn is contained
-(12 of 14) and no normal process with every seed, but which part carries it changes: with
-seed 1 the autoencoder, with seeds 2, 3 and 5 the Mahalanobis part as well, with seed 4
-the autoencoder alone. With seeds 4 and 5 the autoencoder also contains ab-cipherchurn
-(81 % of windows) while leaving `vctest` alone, probably by its fixed small request size.
-That is not reliable enough to claim; the table above is seed 1.
+(12 of 15) and ab-idle is not, with every seed. Which part carries forkchurn changes: the
+autoencoder for every seed, the Mahalanobis part as well with seeds 2 and 3. With seeds 3,
+4 and 5 the autoencoder also contains ab-cipherchurn while leaving `vctest` alone. That
+is not reliable enough to claim; the table above is seed 1.
 
 **What it misses, and why.** ab-cipherchurn creates a session, does one real cipher
 request and destroys it, as fast as it can. That is exactly what `vctest cross`, a
@@ -192,12 +196,12 @@ session quota. ab-mimic is likewise inside normal use and does no more than a no
 - **Process rotation** ([`rotate.log`](../evidence/vcguard/rotate.log)): ab-forkchurn starts
   a new process every 0.4 s for 12 s. Report-only: 29 processes, not one request refused.
   With vcguard: after the first few processes the program is a suspect, its new processes
-  are contained when vcguard first sees them (its next 50 ms poll), 24 of 26 processes in
-  all, and the rate limit refuses 4,376 of their requests. A legitimate idle client
+  are contained when vcguard first sees them (its next 50 ms poll), 26 of 27 processes in
+  all, and the rate limit refuses 5,353 of their requests. A legitimate idle client
   running at the same time is not contained.
 - **Driver restart** ([`restart.log`](../evidence/vcguard/restart.log)): a churning client
-  is contained at level 2, then the driver is killed and the supervisor starts a fresh
-  instance without any limits. The client reconnects and vcguard applies level 1 and 2
+  is contained, then the driver is killed and the supervisor starts a fresh
+  instance without any limits. The client reconnects and vcguard applies its limits
   again; the status page shows the client limited before and after. The first run of
   this test found a bug: vcguard kept using its descriptor to the dead driver instance,
   so the limits were never restored. It now reopens the device.
@@ -206,14 +210,12 @@ session quota. ab-mimic is likewise inside normal use and does no more than a no
 
 - **Five seeds** ([`seeds.log`](../evidence/vcguard/seeds.log)): each seed uses a
   different initialisation *and* a different calibration split. For every seed vcguard
-  contains the same processes as in the table above and no normal process. A few single
-  vctest windows score above 1 for some seeds (at most 4 % of its windows), never enough
-  evidence to act.
+  contains the same attack processes as in the table above and no normal process; with
+  seeds 2, 3 and 5 it also contains ab-prio.
 - **Without the four error features** ([`ablate.log`](../evidence/vcguard/ablate.log)):
-  every attack is still contained. ab-churn and ab-hoard produce no errors at all. The
-  autoencoder alone flags 80 % instead of 100 % of vcadv's windows.
-- **Without the three QNX features:** the same processes are contained. ab-prio's
-  flagged windows drop from 18 % to 9 %.
+  churn, squat, scan, fds and hoarding are still contained (ab-churn and ab-hoard produce
+  no errors at all); vcadv drops from 3 of 5 to 2 of 5.
+- **Without the three QNX features:** the same processes are contained.
 
 ### A new legitimate application
 
@@ -221,7 +223,7 @@ This test leaves one normal application out of training ([`unseen.log`](../evide
 
 - **Without vcota** in training: vcota is still not flagged.
 - **Without vctest** in training: **both vctest processes are contained.**
-  The Mahalanobis part flags all of vctest's windows.
+  The autoencoder flags 88 % of vctest's windows.
 
 So a legitimate application that the model has never seen can be limited, and that is a
 real cost of a one-class model. In practice, every application that will run on the ECU
@@ -240,14 +242,17 @@ four hoarders hold the device, a *new* client starts (`vctest kat`):
 | | New client during hoarding | vcdemo (already running, 300 round trips) |
 |---|---|---|
 | Without containment (`-n`) | **KAT: 2 failed** (no session to be had) | 0 failed |
-| With vcguard | **KAT: 0 failed** (hoarders revoked to 1 session each; status page: 4 limited, 4 sessions open) | 0 failed |
+| With vcguard | **KAT: 0 failed** (hoarders revoked to 1 session each; status page: 4 limited) | 0 failed |
+
+Only the churner and the four hoarders are contained; the test script's own `grep` on
+the status page is not (an earlier model, trained without any `grep`, contained it).
 
 vcdemo opens a new session for each round trip, so it usually holds one, and the hoarders
-get 64 + 64 + 64 + 63. Then it loses nothing, in both modes; we repeated each mode twice
-more with the same result. In the full demo run ([`demo-run.log`](../evidence/demo-run.log),
-scene 9) it lost that race: the hoarders took all 256 sessions in a moment when vcdemo held
-none, and its round trips 161 to 183 failed (23 of 300) until vcguard had contained the
-hoarders, about a second later. Without containment it would have had no session until
+get 64 + 64 + 64 + 63. Then it loses nothing, in both modes. In the full demo runs
+([`demo-run.log`](../evidence/demo-run.log), scene 9) it has twice lost that race: the
+hoarders took all 256 sessions in a moment when vcdemo held none, and 17 (an earlier run:
+23) of its 300 round trips failed until vcguard had contained the hoarders, about a
+second later. Without containment it would have had no session until
 the hoarders exited, like the new client above. Containment needs two anomalous windows,
 so it limits the damage; it does not prevent the first second of it.
 
@@ -257,45 +262,42 @@ from priority 30 to 8, as `pidin` shows before and after.
 
 ### What the numbers say, honestly
 
-- **The Mahalanobis distance carries most of the detection on this data.** Per process it
-  matches the ensemble on the held-out recording for every seed. On the process-rotating
-  attack, depending on the seed, the autoencoder carries it. The autoencoder alone is not stable: with seed 3 it misses
-  ab-fds entirely and flags only 30 % of hoarding windows. We act on the ensemble, not on
-  the neural network alone, and say so. Both parts learn how the features of normal use
-  go together, which is what catches churn, where no single feature stands out.
+- **The learned model is not uniformly better than simple detectors combined.** It
+  catches what needs feature combinations or subtle errors (vcadv, slow scan, leak,
+  hoarding, churn) without being told about any attack; a hand-written rule set plus
+  max-|z| catches roughly as many, but different ones, and the rules were written knowing
+  the attacks. The honest value of the model is that it needs no attack knowledge and
+  generalises to some unseen abuse; it is not that it catches everything.
+- **The Mahalanobis part and the autoencoder complement each other.** The Mahalanobis part
+  alone misses ab-churn and forkchurn on this data; the autoencoder catches both. We act on
+  the ensemble.
 - **The QNX priority features do not decide anything here.** QNX shows up in what the
   guard *does*: limits enforced inside a resource manager, priority-aware level 2
   through `SchedSet`, process abilities, and delivery through the QNX crypto path. It does
   not show up in better detection.
-- **ab-prio is not detected, and that is a limit of the approach, not a tuning issue.**
-  We deliberately recorded legitimate clients at priority 30 and 40 as normal, so that
+- **ab-prio is mostly not detected, and that is a limit of the approach, not a tuning
+  issue.** We deliberately recorded legitimate clients at priority 30 and 40 as normal, so that
   vcguard does not punish a high-priority client for being one. A client that uses its
   priority at a normal volume then *is* normal by the only signals the driver has.
   Priority abuse is a job for the system's scheduling policy, not for anomaly detection.
-- **A false positive in the live run.** The test script reads the status page with
-  `grep`; training only saw `cat`. `grep` sends one request the driver rejects, so its
-  windows had an error ratio of 0.3 to 0.5, and vcguard contained it at level 1
-  ([`live.log`](../evidence/vcguard/live.log)). Harmless here, because a text reader needs no
-  session, but it is the unseen-application effect again: every tool that touches the
-  device on the ECU belongs in the normal recording.
+- **Gaps in the normal recording become false positives.** Two were found and fixed by
+  adding normal behaviour, not attacks, to training: status readers other than `cat`
+  (`grep`, `head`), and slow clients (one round trip a second, `VCDEMO_PACE_MS`). The
+  held-out ab-idle is a different program, but its *class* of behaviour is now in training.
 - **An attacker who behaves like a legitimate application is not detected** (ab-cipherchurn,
   ab-mimic). Nor is one who copies the binary under a new name for every process.
 - **Per-program evidence goes by name.** An attacker who names a churner `vcota` puts
   the real `vcota` under suspicion, so its next processes start at level 1 (degraded,
   still working). An attacker who renames the binary for every process escapes it.
   Offline, "on sight" is approximated by a process's first active window.
-- **"?" in the test recording** are processes whose name could not be read before they
-  exited. The two flagged ones sit between vcadv's processes in the recording. They
-  opened the device, created one session and exited without destroying it. That is what
-  vcadv's short-lived fork children do (the S7 "victim" process and the R4 non-root
-  check). The third, unflagged one sits among vcdemo runs. vcguard cannot name them,
-  so the per-program evidence does not cover them either.
-- **Small, self-made data.** About 1,750 normal windows from the project's own
+- **"?" in the recordings** are processes whose name could not be read before they
+  exited; vcguard cannot name them, so the per-program evidence does not cover them.
+- **Small, self-made data.** About 760 normal windows from the project's own
   applications under QEMU, and attacks I wrote myself. This shows the mechanism works
   end to end on QNX. It does not show how well a model trained on one vehicle's workload
   generalises; a real deployment records its own normal traffic.
 - **"Written after the model was frozen"** rests on the order of work and the matching
-  model checksum in the logs; from now on the git history records it.
+  model checksum in the logs; the git history records it.
 
 ### Bugs the live tests found
 
@@ -311,7 +313,13 @@ from priority 30 to 8, as `pidin` shows before and after.
    feature. A contained churner now reaches level 2 only because it keeps creating
    sessions without doing cipher work (`why: normal at ciphers 0.2x usual (now 0.0x)`).
 3. **Limits were not restored after a driver restart** (found by `restart`, see above).
-4. **Jury reviews found more**, all fixed:
+4. **Phantom windows in the recordings.** The guard's track table holds twice as many
+   clients as the driver lists. Once it was full, the guard reused the track of a closed
+   client that the driver still listed; on the next poll that client looked new, and its
+   whole history was emitted as one window, every window. The earlier training data had
+   such duplicated windows. Tracks of clients the driver no longer lists are now freed,
+   and all data was recorded again and the model retrained.
+5. **Jury reviews found more**, all fixed:
    - a limited process could get a fresh, unlimited slot by closing all its descriptors;
    - a model with all features masked passed every load check;
    - after any revocation, probing *foreign* session ids counted as `throttled` and so
@@ -337,7 +345,7 @@ system less safe than the driver alone.
 | Bounded work per window | Fixed arithmetic: 560 multiply-adds for both detectors and 19 activations per client, no allocation, no data-dependent branches, tanh as a clamped rational function. An explanation costs at most 84 more forward passes, and only for an anomalous window. |
 | Bad input fails closed | NaN, ±∞ and out-of-range features saturate, which reconstructs badly, so they are flagged and never pass as normal. `vcguard selftest` checks this on the target, plus 100,000 random inputs for finite, bounded, deterministic scores. |
 | Model integrity | Magic, CRC-32, every parameter finite, positive scales, both thresholds below their static upper bound, window range. **Canaries:** three windows of obvious abuse (64 sessions held, a burst of rejected requests, churn without cipher work) built from the model's own normal mean must all be flagged, or the model is refused. A model with masked features (an ablation model) skips the canaries when loaded and is refused by `run`. |
-| No rollback | Version numbers only go up: an older model is refused ([`rollback.log`](../evidence/vcguard/rollback.log)). The version state is a file (`VCGUARD_STATE`), so it is only as protected as the directory it is in. The test scripts never delete it. |
+| No rollback | Version numbers only go up: an older model is refused ([`rollback.log`](../evidence/vcguard/rollback.log)). Two layers: a state file (`VCGUARD_STATE`), and the driver, which holds the minimum (`DCMD_VCRYPTO_MODEL_MIN`): the guard raises it when it loads a model, nothing can lower it, and its start-up floor `-V` comes from the root-owned start-up configuration, so it also holds across a driver restart. Deleting the state file does not help an attacker. |
 | Model delivery | The model is sealed with the project's own OTA path (`vcota seal`: AES-256-CBC + HMAC-SHA256) and installed through the virtio-crypto device. One flipped byte and it is refused before anything is written ([`ship.log`](../evidence/vcguard/ship.log)). In this test the keys are generated on the target; in production they belong to the build server. Once installed, the file is protected by its CRC and file permissions only. |
 | Least privilege | vcguard runs as uid 101, not root (`-U 101:100`, shown by `pidin` in `live.log`), and drops root's supplementary groups. After start-up it keeps two process abilities: reading other processes' names (`XPROCESS_QUERY`), and changing other threads' scheduling for level 2 (`SCHEDULE`). Everything else is denied and locked (`procmgr_ability`). QNX offers no subrange for `SCHEDULE`, so a compromised guard could raise or lower any thread's priority; the code only ever lowers. With `-D` it gives up level-2 demotion and that ability. |
 | Starvation | The guard runs at priority 50 (`on -p 50`), so a busy client below that priority cannot keep it from running. A client above 50 could; an integrator who allows such clients runs the guard higher. Demotion to priority 8 is not a floor: under load from higher-priority threads a demoted thread can wait indefinitely, which is the point of level 2 and why it needs evidence ≥ 6. |
