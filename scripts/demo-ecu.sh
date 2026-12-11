@@ -3,64 +3,114 @@
 # AES-CMAC on each ECU's own virtio-crypto device (tools/vcsecoc.c).
 # Run after scripts/start-ecu-pair.ps1 (two QEMU guests):
 #   scripts/demo-ecu.sh setup    build once, then deploy to both ECUs, bus addresses,
-#                                driver + supervisor, the same demo key on both
-#   scripts/demo-ecu.sh run      the scene: sender on ECU A, receiver on ECU B,
-#                                an attacker without the key on the bus, and the
-#                                driver is killed on both ECUs while frames flow
+#                                the same demo key on both (checked)
+#   scripts/demo-ecu.sh run      the scene: sender on ECU A, receiver on ECU B, an
+#                                attacker without the key, drivers killed on both ECUs,
+#                                ECU B's driver down for a few seconds; then the
+#                                receiver's verdicts are scored against the sender's record
 # Demo, not AUTOSAR SecOC: UDP between two QEMU guests plays the bus, the key is
 # a file in each guest (no HSM). See the comment at the top of tools/vcsecoc.c.
+# Each step waits for the sender's progress (lines in tx.log), not for a fixed time.
 cd "$(dirname "$0")/.."
 A=${ECU_A_PORT:-2222}
 B=${ECU_B_PORT:-2224}
 BUS_B=10.77.0.2
+COUNT=${ECU_FRAMES:-300}
+MS=150
 on() { QNX_SSH_PORT=$1 bash scripts/dev.sh run "$2"; }
 banner() { printf '\n\033[1;36m=== %s ===\033[0m\n' "$*"; }
 note() { printf '\033[1;33m>>> %s\033[0m\n' "$*"; }
+fail() { printf '\033[1;31m%s\033[0m\n' "$*"; exit 1; }
+
+# a fresh supervisor and driver with a fresh log (opened for append)
+supervise() {
+  on $1 "pidin -f aA | grep vcrypto-supervise | grep -v grep | while read q x; do kill -9 \$q; done
+    slay -f devc-vcrypto >/dev/null 2>&1; sleep 0.5; rm -f sup.log
+    ./vcrypto-supervise.sh -v -U 100:100 -G 101 >> sup.log 2>&1 & sleep 2; ls /dev/vcrypto >/dev/null || echo 'no /dev/vcrypto'"
+}
 
 setup() {
   bash scripts/dev.sh build >/dev/null || exit 1
   for p in $A $B; do
     QNX_SSH_PORT=$p bash scripts/dev.sh deploy >/dev/null || exit 1
     if [ "$p" = "$A" ]; then ip=10.77.0.1; else ip=$BUS_B; fi
-    on $p "ifconfig vtnet1 | grep -q 'inet $ip ' || ifconfig vtnet1 alias $ip/24
-      pidin -f aA | grep vcrypto-supervise | grep -v grep | while read q x; do kill -9 \$q; done; slay -f devc-vcrypto >/dev/null 2>&1; sleep 0.5
-      ./vcrypto-supervise.sh -v -U 100:100 -G 101 > sup.log 2>&1 & sleep 2; ls /dev/vcrypto"
+    on $p "ifconfig vtnet1 | grep -q 'inet $ip ' || ifconfig vtnet1 alias $ip/24"
+    supervise $p
   done
   # key provisioning for the demo: one AES-128 key, generated on ECU A, copied to ECU B
   ( . scripts/env.sh
     QNX_SSH_PORT=$A qssh "cd $TARGET_DIR && ./vcsecoc keygen ecu.key >/dev/null && cat ecu.key" > build/ecu.key
     QNX_SSH_PORT=$B qscp build/ecu.key "root@$QNX_SSH_HOST:$TARGET_DIR/ecu.key"
     rm -f build/ecu.key ) 2>&1 | grep -v -i cygwin
-  on $A "ping -c 2 $BUS_B | tail -2"
+  ka=$(on $A "cksum < ecu.key"); kb=$(on $B "chmod 600 ecu.key; cksum < ecu.key")
+  [ -n "$ka" ] && [ "$ka" = "$kb" ] || fail "the key on ECU B differs from ECU A"
+  on $A "ping -c 2 $BUS_B | tail -1"
+  echo "setup done: same key on both ECUs, bus 10.77.0.1 <-> $BUS_B"
+}
+
+# frames the sender has sent so far (tx.log: one header line, then one line per frame)
+sent() { n=$(on $A "wc -l < tx.log 2>/dev/null" | tr -dc 0-9); echo $(( ${n:-1} - 1 )); }
+wait_sent() {
+  for i in $(seq 1 120); do [ "$(sent)" -ge "$1" ] && return 0; kill -0 $tx 2>/dev/null || return 1; done
+  return 1
+}
+# the attacker runs on ECU A's side of the bus as uid 200: no access to ecu.key (mode 0600)
+attack() { note "$2"; on $A "on -u 200:200 ./vcsecoc attack $BUS_B 5600 bus.tap 0 $1 >/dev/null"; }
+status() {
+  on $1 "printf '%s: driver restarts in this run: %s, running now as pid %s\n' '$2' \$(grep -a -c exited sup.log) \$(pidin -p devc-vcrypto -f a | tail -1)"
 }
 
 run() {
   banner "10. Two ECUs, one bus: every frame authenticated on each ECU's own virtio-crypto device"
-  on $A "echo 'ECU A (sender):'; grep -e pci -e status /dev/vcrypto; ifconfig vtnet1 | grep 'inet '"
-  on $B "echo 'ECU B (receiver):'; grep -e pci -e status /dev/vcrypto; ifconfig vtnet1 | grep 'inet '; ./vcsecoc selftest 1000; : > sup.log"
-  on $A ": > sup.log"
-  on $B "./vcsecoc recv ecu.key 5600 4" &
+  on $A "slay -f vcsecoc >/dev/null 2>&1; echo 'ECU A (sender):'; grep -e pci -e status /dev/vcrypto; ifconfig vtnet1 | grep 'inet 10.77'"
+  on $B "slay -f vcsecoc >/dev/null 2>&1; echo 'ECU B (receiver):'; grep -e pci -e status /dev/vcrypto; ifconfig vtnet1 | grep 'inet 10.77'; ./vcsecoc selftest 1000"
+  supervise $A
+  supervise $B
+  on $B "rm -f verdicts.bin; ./vcsecoc recv ecu.key 5600 4 10 verdicts.bin" &
   rx=$!
-  sleep 2
-  on $A "rm -f bus.tap; ./vcsecoc send ecu.key $BUS_B 5600 120 150 bus.tap > tx.log 2>&1" &
-  tx=$!
-  sleep 6
-  note "attacker on the bus (reads the bus, has no key)"
-  on $A "./vcsecoc attack $BUS_B 5600 bus.tap 400 forge wrongkey"
-  note "ECU B: slay -s SEGV devc-vcrypto   (receiver's driver crashes)"
-  on $B "slay -s SEGV devc-vcrypto"
   sleep 3
-  on $A "./vcsecoc attack $BUS_B 5600 bus.tap 400 bitflip replay"
-  note "ECU A: slay -s KILL devc-vcrypto   (sender's driver killed)"
-  on $A "slay -s KILL devc-vcrypto"
-  sleep 2
-  note "ECU B: slay -s KILL devc-vcrypto"
-  on $B "slay -s KILL devc-vcrypto"
+  kill -0 $rx 2>/dev/null || fail "the receiver on ECU B did not start"
+  on $A "rm -f bus.tap tx.log; ./vcsecoc send ecu.key $BUS_B 5600 $COUNT $MS bus.tap > tx.log 2>&1" &
+  tx=$!
+  wait_sent 3 || fail "the sender on ECU A did not start"
+  on $A "sed -n 2,4p tx.log"
+  wait_sent 30 || fail "sender stopped"
+  note "attacker on the bus: reads every frame, runs as uid 200 and cannot read the key"
+  on $A "on -u 200:200 cat ecu.key 2>&1 | head -1"
+  attack forge    "attack: forged frame, 250 km/h, guessed MAC"
+  attack wrongkey "attack: 250 km/h with a correct CMAC under the attacker's own key"
+  wait_sent 60 || fail "sender stopped"
+  note "ECU B: slay -s SEGV devc-vcrypto   (the receiver's driver crashes)"
+  on $B "slay -s SEGV devc-vcrypto; sleep 1.5; grep -a exited sup.log | tail -1"
+  wait_sent 80 || fail "sender stopped"
+  attack bitflip  "attack: a recorded frame with one payload bit flipped"
+  attack replay   "attack: the first recorded frame sent again (replay)"
+  wait_sent 100 || fail "sender stopped"
+  note "ECU A: slay -s KILL devc-vcrypto   (the sender's driver is killed)"
+  on $A "slay -s KILL devc-vcrypto; sleep 1.5; grep -a exited sup.log | tail -1"
+  wait_sent 120 || fail "sender stopped"
+  note "ECU B: driver stopped and kept down for 5 s: frames cannot be verified"
+  on $B "pidin -f aA | grep vcrypto-supervise | grep -v grep | while read q x; do kill -9 \$q; done; slay -s KILL devc-vcrypto"
+  attack forge    "attack: forged frame while ECU B's driver is down"
+  sleep 4
+  note "ECU B: driver started again"
+  on $B "./vcrypto-supervise.sh -v -U 100:100 -G 101 >> sup.log 2>&1 & sleep 1"
+  left=$(( COUNT - $(sent) ))
+  [ $left -ge 20 ] || fail "only $left frames were left after the last fault: the run proves too little"
   wait $tx
   wait $rx
+  on $A "tail -1 tx.log"
+  # score: the receiver's verdicts against the sender's own record of what it sent
+  ( . scripts/env.sh
+    QNX_SSH_PORT=$A qscp "root@$QNX_SSH_HOST:$TARGET_DIR/bus.tap" build/sent.tap
+    QNX_SSH_PORT=$B qscp build/sent.tap "root@$QNX_SSH_HOST:$TARGET_DIR/sent.tap"
+    rm -f build/sent.tap ) 2>&1 | grep -v -i cygwin
+  out=$(on $B "./vcsecoc score sent.tap verdicts.bin")
+  echo "$out"
+  echo "$out" | grep -q "wrong verdicts *: 0"
   rc=$?
-  on $A "echo 'ECU A:'; tail -1 tx.log; grep -a -e exited sup.log"
-  on $B "echo 'ECU B:'; grep -a -e exited sup.log; pidin -p devc-vcrypto -f an"
+  status $A "ECU A"
+  status $B "ECU B"
   return $rc
 }
 

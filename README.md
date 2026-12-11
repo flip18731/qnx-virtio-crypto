@@ -23,7 +23,9 @@ it crashes inside a monolithic kernel, the whole system goes down.
   device, exchange SecOC-style speed and brake frames. Every frame carries an AES-CMAC that each
   ECU computes on its own device (composed from the device's AES-CBC). An attacker on the bus
   without the key forges, flips bits and replays: all rejected. The drivers on both ECUs are
-  killed while frames flow: 120/120 genuine frames accepted, 0 wrong verdicts (scene 10).
+  killed while frames flow, and the receiver's driver is kept down for 5 s: 299/300 genuine
+  frames accepted, 1 dropped while the device was gone (never accepted unchecked), 0 wrong
+  verdicts (scene 10).
 - **Clients are untrusted**: 86 hostile-client checks and 1,000,000 fuzzed messages, with no crash.
 
 **How.** A user-space resource manager (`/dev/vcrypto`) built from the QNX SDP 8.0 driver
@@ -49,7 +51,7 @@ It is a working building block, not a production automotive service:
 | Survives driver crashes | `SIGSEGV` + `SIGKILL` under load: 200/200 round trips correct | scene 4 |
 | Real-time behaviour | Completions are woken by interrupt (the status page counts how each was found); priority inheritance measured: a client at priority 30 is served by a driver thread at 30, one at 7 at 7 | scene 5 (`vcadv prio`) |
 | Real use case | OTA image authenticated, decrypted on the device, installed across two driver crashes; same SHA-256; tampered copy rejected, nothing written | scene 7 |
-| Secured messages, two ECUs | Two QEMU guests on a UDP link: 120/120 genuine frames accepted, 4/4 attacks rejected (forged, wrong key, bit flip, replay), 0 wrong verdicts while the drivers on both ECUs are killed three times. AES-CMAC on the device matches the RFC 4493 vectors and OpenSSL (1000/1000) | [`evidence/ecu-run.log`](evidence/ecu-run.log), scene 10 |
+| Secured messages, two ECUs | Two QEMU guests on a UDP link: 299/300 genuine frames accepted and 1 dropped (fail closed) while the drivers on both ECUs are killed and the receiver's is down for 5 s; 5/5 attacks rejected (forged, wrong key, bit flip, replay, forged while the driver is down); 0 wrong verdicts, scored against the sender's own record. Same result in 3 of 3 logged runs. AES-CMAC on the device matches the RFC 4493 vectors and OpenSSL (1000/1000) | [`evidence/ecu-run.log`](evidence/ecu-run.log), scene 10 |
 | Production start-up | QNX SLM starts, restarts (150/150 correct) and stops the driver | scene 8, [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml) |
 | Hostile clients | 86 adversarial checks; 1 000 000 fuzzed messages: 0 crashes, 0 hangs, 0 leaked device sessions, all oracle checks correct | scene 6, [`evidence/fuzz-run.log`](evidence/fuzz-run.log) |
 | Two architectures | Same source on aarch64le (QEMU `virt`) over a new virtio-mmio transport | [`evidence/aarch64-run.log`](evidence/aarch64-run.log), [docs/AARCH64.md](docs/AARCH64.md) |
@@ -197,6 +199,7 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
 | | `dev_cipher`, `reconnect` | one `devctlv` per request; reconnect and a safe single retry after a driver restart |
 | [`tools/vcsecoc.c`](tools/vcsecoc.c) | `cmac_open`, `cmac` | AES-CMAC (RFC 4493) composed from the device's AES-CBC through qcrypto: subkeys from one encrypted zero block, then one CBC request per message |
 | | `verify_frame` | MAC first (constant-time compare), then freshness; a failed MAC changes no state; device unavailable means drop, never accept |
+| | `cmd_score` | ground truth from the sender's own record, not from anything in the frame |
 | [`tools/vcguard.c`](tools/vcguard.c) | `cmd_train`, `score_ens`, `canaries` | on-target training, the ensemble score, the canary gate |
 | | `contain`, `set_limit` | tighten-only containment through `DCMD_VCRYPTO_CLIENT_LIMIT` |
 
@@ -321,17 +324,28 @@ The full log of one run of all nine demo scenes is in [`evidence/demo-run.log`](
     through the normal qcrypto API with tag `hw`; the driver and the plugin are unchanged. The
     self-test matches the four RFC 4493 examples and OpenSSL's own CMAC for 1000 random keys and
     messages.
-  - ECU B checks the MAC first (constant-time), then that the counter is newer than the last
-    accepted one. An attacker on the bus who can read frames but has no key sends a forged
-    frame (250 km/h with a guessed MAC), a frame with a correct CMAC under its own key, a
-    recorded frame with one bit flipped, and an old recorded frame (replay). All four are
-    rejected; the forged frames do not disturb the counter, so the next genuine frame is accepted.
-  - During the run the receiver's driver is killed with `SIGSEGV` and `SIGKILL`, and the
-    sender's with `SIGKILL`. Result: 120/120 genuine frames accepted, 4/4 attacks rejected,
-    0 frames left unverified, 0 wrong verdicts. The same result in five runs on 11 Dec 2026.
-  - If the device cannot be reached, a frame is dropped, never accepted. Each frame carries a
-    one-byte label (sender or attacker) that only the receiver's summary uses to count wrong
-    verdicts; the verification never reads it.
+  - ECU B accepts only its two configured data ids and parses strictly (exact length, version,
+    payload length, zero padding). It checks the MAC first (constant-time), then that the
+    counter is newer than the last accepted one for that id. A frame that fails any check
+    changes no state.
+  - The attacker runs on ECU A's side of the bus as uid 200, so it cannot read the key file
+    (mode 0600); the scene shows the "Permission denied". It reads every frame on the bus (in
+    the demo: the sender's record of the frames it sent) and sends a forged frame (250 km/h with
+    a guessed MAC), a frame with a correct CMAC under its own key, a recorded frame with one bit
+    flipped, and the first recorded frame again (replay). All are rejected, and the forged
+    frames do not disturb the counter: the next genuine frame is accepted.
+  - During the run the receiver's driver is killed with `SIGSEGV`, the sender's with
+    `SIGKILL`, and then the receiver's driver is stopped and kept down for 5 s. Frames that
+    arrive while the device is gone are dropped, never accepted unchecked ("fail closed"); a
+    forged frame sent in that window is rejected once the driver is back. Each step waits for the
+    sender's progress, and the script fails the run if fewer than 20 frames are left after the
+    last fault.
+  - Scoring uses ground truth from outside the protocol: the receiver writes every verdict to a
+    file, and `vcsecoc score` compares it with the sender's own record of what it sent. The
+    first arrival of a sent frame is genuine; anything else, including a second copy, is an
+    attack. Result in each of 3 logged runs: 300 frames sent, 299 accepted, 1 dropped while the
+    device was down, 5/5 attacks rejected, 0 wrong verdicts. Hand-made malformed frames and an
+    unknown data id are rejected too (end of the log).
 - **Production start-up** (scene 8): QNX SLM starts the driver from
   [`config/slm-vcrypto.xml`](config/slm-vcrypto.xml), restarts it after `SIGSEGV` and
   `SIGKILL` (150/150 round trips correct), and stops it in order with `slmctl`.
@@ -514,6 +528,7 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
   - The devctl commands use the generic `_DCMD_MISC` class.
 - **Two-ECU demo (scene 10).**
   - Two QEMU guests on one laptop and UDP between them, not ECUs and not CAN.
+  - The attacker reads the sender's record of the frames instead of sniffing a real bus.
   - The key is a file in each guest, copied there by the demo script: no HSM, no key handles.
   - The freshness counter is sent in full, kept only in memory and has no resynchronisation.
   - Run on x86_64 only (`vcsecoc` builds for AArch64 too).

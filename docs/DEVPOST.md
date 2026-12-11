@@ -37,9 +37,11 @@ crashing driver takes the whole system down.
   them. Each frame carries an AES-CMAC that the ECU computes on its own device; the device only
   does AES-CBC, so CMAC (RFC 4493) is composed from it in the client, with no driver change. An
   attacker on the bus without the key forges a frame, uses its own key, flips a bit and replays
-  an old frame: all four are rejected. The drivers on both ECUs are killed while frames flow:
-  120/120 genuine frames accepted, 0 wrong verdicts. A demo, not an AUTOSAR SecOC
-  implementation; the key is a file in each guest.
+  an old frame: all are rejected. The drivers on both ECUs are killed while frames flow, and
+  the receiver's is kept down for 5 s: 299/300 genuine frames accepted, 1 dropped while the
+  device was gone (fail closed, never accepted unchecked), 0 wrong verdicts, scored against the
+  sender's own record. A demo, not an AUTOSAR SecOC implementation; the key is a file in each
+  guest.
 - **Untrusted clients.** Every client request is validated: 86 hostile-client checks and 1,000,000
   fuzzed messages with 0 crashes, 0 hangs and 0 leaked device sessions.
 - **Optional: a learned guard that can only take privileges away** (`vcguard`, see below).
@@ -66,7 +68,7 @@ Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers re
 | Survives driver crashes | `SIGSEGV` and `SIGKILL` under load, 200/200 correct: scene 4; OTA install across two crashes, same SHA-256: scene 7 | 2 min |
 | Real-time behaviour | Completions woken by interrupt (counters on the status page); priority inheritance measured: a client at priority 30 is served by a driver thread at 30, one at 7 at 7: scene 5 | 1 min |
 | Hostile clients cannot break it | 86 adversarial checks; 1 000 000 fuzzed messages: scene 6, [`evidence/fuzz-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/fuzz-run.log) | 2 min |
-| Secured messages between two ECUs | Two QEMU guests: 120/120 genuine frames accepted, 4/4 attacks rejected, 0 wrong verdicts while the drivers on both ECUs are killed; CMAC matches the RFC 4493 vectors and OpenSSL: [`evidence/ecu-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-run.log), [`scripts/demo-ecu.sh`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/scripts/demo-ecu.sh) | 2 min |
+| Secured messages between two ECUs | Two QEMU guests: 299/300 genuine frames accepted, 1 dropped while the device was down (fail closed), 5/5 attacks rejected, 0 wrong verdicts while the drivers on both ECUs are killed (3 logged runs); CMAC matches the RFC 4493 vectors and OpenSSL: [`evidence/ecu-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-run.log), [`scripts/demo-ecu.sh`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/scripts/demo-ecu.sh) | 2 min |
 | Production start-up | QNX SLM starts, monitors and restarts it: [`config/slm-vcrypto.xml`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/config/slm-vcrypto.xml), scene 8; mkqnximage option `--vcrypto=yes` (option script tested; a full image build with it was not run) | 3 min |
 | Runs on AArch64 too | [`evidence/aarch64-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/aarch64-run.log), [`docs/AARCH64.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AARCH64.md) | 2 min |
 | Failure behaviour is designed | [`docs/SAFETY.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/SAFETY.md): 47 failure modes with detection and reaction; 35 covered by an automated test or a logged run, the rest by review (named in the table) | 5 min |

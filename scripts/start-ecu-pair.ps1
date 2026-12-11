@@ -6,6 +6,10 @@
 #   powershell -ExecutionPolicy Bypass -File scripts\start-ecu-pair.ps1 -Image C:\path\to\qemu-x86_64
 # ECU A: ssh port 2222, bus address 10.77.0.1 (set by demo-ecu.sh)
 # ECU B: ssh port 2224, bus address 10.77.0.2
+# Linux: the same two qemu-system-x86_64 command lines as below, with -accel kvm if available,
+# e.g. ECU A: ... -snapshot -netdev user,id=net0,hostfwd=tcp:127.0.0.1:2222-:22 ...
+#   -netdev dgram,id=bus0,local.type=inet,local.host=127.0.0.1,local.port=5555,remote.type=inet,remote.host=127.0.0.1,remote.port=5556
+#   -device virtio-net-pci,netdev=bus0,mac=52:54:00:ec:00:0a   (ECU B: 2224, ports swapped, ...:0b)
 # Serial logs: <image>\output\ecuA.out, ecuB.out. Stop: Stop-Process on the printed pids.
 param([Parameter(Mandatory)] [string] $Image,
       [string] $Qemu = "C:\Program Files\qemu\qemu-system-x86_64.exe",

@@ -20,31 +20,35 @@
  *   vcsecoc keygen KEYFILE                16 random bytes (AES-128 key, mode 0600)
  *   vcsecoc send KEYFILE HOST PORT COUNT MS [TAPFILE]
  *                                         sender ECU: speed and brake frames every MS ms;
- *                                         TAPFILE records the frames as they go on the
- *                                         "bus", so the attacker can read the bus
- *   vcsecoc recv KEYFILE PORT [IDLE_S]    receiver ECU: verify, print ACCEPT / REJECT,
- *                                         summary after IDLE_S s without frames (default 5)
+ *                                         TAPFILE: the sender's record of every frame it sent
+ *   vcsecoc recv KEYFILE PORT [IDLE_S [EVERY [VERDICTS]]]
+ *                                         receiver ECU: verify, print ACCEPT / REJECT / DROP;
+ *                                         ends IDLE_S s after the last frame (default 5);
+ *                                         prints 1 in EVERY accepted frames; VERDICTS: file
+ *                                         for `score`
+ *   vcsecoc score TAPFILE VERDICTS        compare the verdicts with what the sender sent
  *   vcsecoc attack HOST PORT TAPFILE MS KIND...
  *                                         attacker without the key: forge | wrongkey |
- *                                         bitflip | replay | all, MS ms apart
+ *                                         bitflip | replay | all, MS ms apart; it reads the
+ *                                         frames on the bus from TAPFILE
  *
- * Frame (25 bytes, big endian), "secured PDU":
- *     ver u8 | label u8 | data_id u16 | len u8 | payload[8] | freshness u32 | mac[8]
- * The MAC is AES-CMAC truncated to 64 bits over  data_id | payload[len] | freshness.
- * label marks a frame as sent by the sender (0) or the attacker (1) for the
- * receiver's summary only. It is a test aid, not part of the protocol, and the
- * verification (verify_frame) never reads it.
+ * Frame (24 bytes, big endian), "secured PDU":
+ *     ver u8 | data_id u16 | len u8 | payload[8] | freshness u32 | mac[8]
+ * The MAC is AES-CMAC truncated to its first 64 bits over data_id | payload[len] | freshness.
+ * Parsing is strict: exact length, version 1, len <= 8, unused payload bytes zero.
  *
- * Receiver rules: the MAC is checked first (constant-time compare); a frame
- * whose MAC fails changes no state. Then the freshness value must be greater
- * than the last accepted one for that data id, else "replay". If the device
- * cannot be reached (driver restarting for longer than the plugin's ~3 s
- * reconnect) the frame is dropped, never accepted ("fail closed").
+ * Receiver rules: only the configured data ids (0x101 speed, 0x102 brake) are
+ * accepted, each with its own freshness counter. The MAC is checked first
+ * (constant-time compare); a frame that fails any check changes no state. Then
+ * the freshness value must be greater than the last accepted one for that id,
+ * else "replay". If the device cannot be reached (driver restarting for longer
+ * than the plugin's ~3 s reconnect) the frame is dropped, never accepted
+ * ("fail closed").
  *
  * Limits: the key is a file in the guest (no HSM, no key handles); freshness
  * is a plain 32-bit counter kept in memory and sent in full (no truncated
- * freshness, no persistence, no resynchronisation); the MAC is 64 bits; UDP
- * between two QEMU guests is not CAN.
+ * freshness, no persistence, no resynchronisation, no wrap-around); the MAC
+ * is 64 bits; UDP between two QEMU guests is not CAN.
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -70,7 +74,7 @@
 #define KEYLEN    16
 #define MACLEN    8            /* transmitted (truncated) MAC */
 #define MAXPAY    8            /* classic CAN payload size */
-#define FRAMELEN  25
+#define FRAMELEN  24
 #define MAXMSG    256          /* selftest message limit */
 #define VER       1
 #define ID_SPEED  0x101
@@ -217,7 +221,6 @@ static int ossl_cmac(const uint8_t key[KEYLEN], const uint8_t *msg, size_t n, ui
 /* ---- frames ------------------------------------------------------------- */
 
 typedef struct {
-    uint8_t  label;            /* test aid only, see header comment */
     uint16_t id;
     uint8_t  len;
     uint8_t  payload[MAXPAY];
@@ -229,28 +232,28 @@ static void frame_pack(const frame_t *f, uint8_t b[FRAMELEN])
 {
     memset(b, 0, FRAMELEN);
     b[0] = VER;
-    b[1] = f->label;
-    b[2] = (uint8_t)(f->id >> 8); b[3] = (uint8_t)f->id;
-    b[4] = f->len;
-    memcpy(b + 5, f->payload, MAXPAY);
-    for (int i = 0; i < 4; i++) b[13 + i] = (uint8_t)(f->fv >> (24 - 8 * i));
-    memcpy(b + 17, f->mac, MACLEN);
+    b[1] = (uint8_t)(f->id >> 8); b[2] = (uint8_t)f->id;
+    b[3] = f->len;
+    memcpy(b + 4, f->payload, f->len);
+    for (int i = 0; i < 4; i++) b[12 + i] = (uint8_t)(f->fv >> (24 - 8 * i));
+    memcpy(b + 16, f->mac, MACLEN);
 }
 
+/* strict parsing: exact length, known version, len <= 8, unused payload bytes zero */
 static int frame_unpack(const uint8_t *b, size_t n, frame_t *f)
 {
-    if (n != FRAMELEN || b[0] != VER || b[4] > MAXPAY) return -1;
+    if (n != FRAMELEN || b[0] != VER || b[3] > MAXPAY) return -1;
+    for (int i = 4 + b[3]; i < 4 + MAXPAY; i++) if (b[i]) return -1;
     memset(f, 0, sizeof(*f));
-    f->label = b[1];
-    f->id = (uint16_t)((b[2] << 8) | b[3]);
-    f->len = b[4];
-    memcpy(f->payload, b + 5, f->len);
-    for (int i = 0; i < 4; i++) f->fv = (f->fv << 8) | b[13 + i];
-    memcpy(f->mac, b + 17, MACLEN);
+    f->id = (uint16_t)((b[1] << 8) | b[2]);
+    f->len = b[3];
+    memcpy(f->payload, b + 4, f->len);
+    for (int i = 0; i < 4; i++) f->fv = (f->fv << 8) | b[12 + i];
+    memcpy(f->mac, b + 16, MACLEN);
     return 0;
 }
 
-/* authenticated data: data_id | payload[len] | freshness */
+/* authenticated data: data_id | payload[len] | freshness (fixed widths, so len is bound too) */
 static size_t auth_data(const frame_t *f, uint8_t *d)
 {
     size_t n = 0;
@@ -367,12 +370,12 @@ static int cmd_send(const char *keyfile, const char *host, const char *port, int
     struct sockaddr_in sa;
     int s = udp_peer(host, port, &sa);
     if (s < 0) return 1;
+    FILE *tf = tap ? fopen(tap, "wb") : NULL;
+    if (tap && !tf) { perror(tap); return 1; }
     cmac_t m;
     int r = cmac_open(&m, "hw", key);
     memset(key, 0, sizeof(key));
     if (r) { fprintf(stderr, "vcsecoc: device CMAC setup: %s (is devc-vcrypto running?)\n", qcrypto_strerror(r)); return 1; }
-    FILE *tf = tap ? fopen(tap, "wb") : NULL;
-    if (tap && !tf) { perror(tap); return 1; }
     printf("sender ECU: MAC on %s (tag hw), to %s:%s, every %ld ms\n", qcrypto_plugin_name(m.c), host, port, ms);
     fflush(stdout);
     uint32_t fv_speed = 0, fv_brake = 0;
@@ -413,21 +416,26 @@ static int cmd_send(const char *keyfile, const char *host, const char *port, int
     return 0;
 }
 
-enum { V_ACCEPT, V_BADMAC, V_REPLAY, V_MALFORMED, V_UNVERIFIED };
+enum { V_ACCEPT, V_BADMAC, V_REPLAY, V_MALFORMED, V_UNKNOWN, V_DROPPED, V_N };
+static const char *VNAME[V_N] = { "accepted", "bad MAC", "replay", "malformed", "unknown data id", "dropped" };
 
-/* The receiver's decision. Uses only protocol fields: never f->label. */
+/* The receiver's decision, from the frame alone. A frame that fails any check
+   changes no state; the device being unreachable never leads to ACCEPT. */
 static int verify_frame(cmac_t *m, const frame_t *f, uint32_t *last_fv, uint32_t *prev, int *err)
 {
     uint8_t want[MACLEN];
-    if ((*err = frame_mac(m, f, want))) return V_UNVERIFIED;          /* fail closed */
-    if (!ct_equal(want, f->mac, MACLEN)) return V_BADMAC;             /* no state change */
+    if ((*err = frame_mac(m, f, want))) return V_DROPPED;             /* fail closed */
+    if (!ct_equal(want, f->mac, MACLEN)) return V_BADMAC;
     *prev = *last_fv;
     if (f->fv <= *last_fv) return V_REPLAY;
     *last_fv = f->fv;
     return V_ACCEPT;
 }
 
-static int cmd_recv(const char *keyfile, const char *port, int idle_s)
+/* verdict record for `score`: verdict u8 | received length u8 | first FRAMELEN bytes */
+#define RECLEN (2 + FRAMELEN)
+
+static int cmd_recv(const char *keyfile, const char *port, int idle_s, int every, const char *out)
 {
     uint8_t key[KEYLEN];
     if (load_key(keyfile, key)) return 1;
@@ -437,7 +445,9 @@ static int cmd_recv(const char *keyfile, const char *port, int idle_s)
     sa.sin_family = AF_INET;
     sa.sin_port = htons((uint16_t)atoi(port));
     sa.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (s < 0 || bind(s, (struct sockaddr *)&sa, sizeof(sa))) { perror("bind"); return 1; }
+    if (s < 0 || bind(s, (struct sockaddr *)&sa, sizeof(sa))) { perror("vcsecoc: bind"); return 1; }
+    FILE *of = out ? fopen(out, "wb") : NULL;
+    if (out && !of) { perror(out); return 1; }
     cmac_t m;
     int r = cmac_open(&m, "hw", key);
     memset(key, 0, sizeof(key));
@@ -445,12 +455,12 @@ static int cmd_recv(const char *keyfile, const char *port, int idle_s)
     printf("receiver ECU: verifying on %s (tag hw), udp port %s\n", qcrypto_plugin_name(m.c), port);
     fflush(stdout);
 
-    uint32_t last_speed = 0, last_brake = 0, last_other = 0;
-    int got = 0, gen = 0, gen_ok = 0, att = 0, att_rej = 0, badmac = 0, replay = 0, malformed = 0,
-        unverified = 0, wrong = 0;
+    /* only the configured data ids are accepted, each with its own freshness counter */
+    uint32_t last_speed = 0, last_brake = 0;
+    int got = 0, count[V_N] = { 0 }, prev_v = V_ACCEPT;
     for (;;) {
         struct pollfd p = { s, POLLIN, 0 };
-        int pr = poll(&p, 1, got ? idle_s * 1000 : 600000);
+        int pr = poll(&p, 1, (got ? idle_s : 30) * 1000);
         if (pr == 0) break;
         if (pr < 0) { if (errno == EINTR) continue; perror("poll"); break; }
         uint8_t b[64];
@@ -458,49 +468,103 @@ static int cmd_recv(const char *keyfile, const char *port, int idle_s)
         if (n < 0) continue;
         got++;
         frame_t f;
-        char d[40], why[64] = "";
+        char d[40];
         int v, err = 0;
         uint32_t prev = 0;
+        memset(&f, 0, sizeof(f));
         if (frame_unpack(b, (size_t)n, &f)) {
             v = V_MALFORMED;
-            memset(&f, 0, sizeof(f));
-            f.label = n >= 2 ? b[1] : 1;
-            snprintf(d, sizeof(d), "(%zd bytes)", n);
+            snprintf(d, sizeof(d), "(%zd bytes)            ", n);
         } else {
-            uint32_t *last = f.id == ID_SPEED ? &last_speed : f.id == ID_BRAKE ? &last_brake : &last_other;
-            v = verify_frame(&m, &f, last, &prev, &err);
             describe(&f, d, sizeof(d));
+            if (f.id == ID_SPEED) v = verify_frame(&m, &f, &last_speed, &prev, &err);
+            else if (f.id == ID_BRAKE) v = verify_frame(&m, &f, &last_brake, &prev, &err);
+            else v = V_UNKNOWN;
         }
+        count[v]++;
         switch (v) {
-        case V_ACCEPT:     printf("%sRX  %s  fv=%-4u ACCEPT%s\n", GREEN, d, (unsigned)f.fv, OFF); break;
-        case V_BADMAC:     badmac++; snprintf(why, sizeof(why), "bad MAC"); break;
-        case V_REPLAY:     replay++; snprintf(why, sizeof(why), "replay (fv %u <= last %u)", (unsigned)f.fv, (unsigned)prev); break;
-        case V_MALFORMED:  malformed++; snprintf(why, sizeof(why), "malformed frame"); break;
-        case V_UNVERIFIED: unverified++;
-            printf("%sRX  %s  fv=%-4u DROP   crypto device unavailable (%s), not accepted%s\n", YEL, d, (unsigned)f.fv, qcrypto_strerror(err), OFF);
+        case V_ACCEPT:
+            /* every: print 1 in N accepted frames (and the first after a non-accept) */
+            if (every <= 1 || count[V_ACCEPT] % every == 1 || prev_v != V_ACCEPT)
+                printf("%sRX  %s  fv=%-4u ACCEPT%s  (%d accepted)\n", GREEN, d, (unsigned)f.fv, OFF, count[V_ACCEPT]);
             break;
+        case V_REPLAY:
+            printf("%sRX  %s  fv=%-4u REJECT replay (fv %u <= last %u)%s\n", RED, d, (unsigned)f.fv, (unsigned)f.fv, (unsigned)prev, OFF);
+            break;
+        case V_DROPPED:
+            printf("%sRX  %s  fv=%-4u DROP   crypto device unavailable, not accepted%s\n", YEL, d, (unsigned)f.fv, OFF);
+            (void)err;
+            break;
+        default:
+            printf("%sRX  %s  fv=%-4u REJECT %s%s\n", RED, d, (unsigned)f.fv, VNAME[v], OFF);
         }
-        if (why[0]) printf("%sRX  %s  fv=%-4u REJECT %s%s\n", RED, d, (unsigned)f.fv, why, OFF);
+        prev_v = v;
         fflush(stdout);
+        if (of) {
+            uint8_t rec[RECLEN] = { 0 };
+            rec[0] = (uint8_t)v;
+            rec[1] = (uint8_t)(n > 255 ? 255 : n);
+            memcpy(rec + 2, b, (size_t)n < FRAMELEN ? (size_t)n : FRAMELEN);
+            fwrite(rec, 1, RECLEN, of);
+            fflush(of);
+        }
+    }
+    printf("---- receiver ----\n");
+    printf("frames received : %d\n", got);
+    printf("accepted %d, rejected %d (bad MAC %d, replay %d, malformed %d, unknown id %d), dropped %d\n",
+           count[V_ACCEPT], count[V_BADMAC] + count[V_REPLAY] + count[V_MALFORMED] + count[V_UNKNOWN],
+           count[V_BADMAC], count[V_REPLAY], count[V_MALFORMED], count[V_UNKNOWN], count[V_DROPPED]);
+    if (of) fclose(of);
+    cmac_close(&m);
+    close(s);
+    return got ? 0 : 1;
+}
 
-        /* scoring for the summary: label says who sent the frame (test aid) */
-        if (f.label == 0) {
+/* ---- score: compare the receiver's verdicts with what the sender really sent
+
+   Ground truth comes from outside the protocol: SENT is the sender's own record
+   of every frame it put on the bus. A received frame is genuine if it is the
+   first arrival of one of those frames; anything else (forged, modified, or a
+   second copy of a sent frame, i.e. a replay) is an attack.
+   Wrong verdict: a genuine frame rejected, or an attack accepted. A dropped
+   frame (device unavailable) is counted on its own: not accepted, not wrong. */
+static int cmd_score(const char *sentpath, const char *verdictpath)
+{
+    static uint8_t sent[4096][FRAMELEN];
+    static uint8_t seen[4096];
+    FILE *f = fopen(sentpath, "rb");
+    if (!f) { perror(sentpath); return 1; }
+    int ns = 0;
+    while (ns < 4096 && fread(sent[ns], 1, FRAMELEN, f) == FRAMELEN) ns++;
+    fclose(f);
+    if (!(f = fopen(verdictpath, "rb"))) { perror(verdictpath); return 1; }
+    int gen = 0, gen_ok = 0, gen_drop = 0, att = 0, att_rej = 0, att_drop = 0, wrong = 0;
+    uint8_t rec[RECLEN];
+    while (fread(rec, 1, RECLEN, f) == RECLEN) {
+        int v = rec[0], match = -1;
+        if (rec[1] == FRAMELEN)
+            for (int i = 0; i < ns; i++) if (!seen[i] && !memcmp(sent[i], rec + 2, FRAMELEN)) { match = i; break; }
+        if (match >= 0) {
+            seen[match] = 1;
             gen++;
             if (v == V_ACCEPT) gen_ok++;
-            else if (v != V_UNVERIFIED) wrong++;    /* a genuine frame rejected */
+            else if (v == V_DROPPED) gen_drop++;
+            else wrong++;
         } else {
             att++;
-            if (v == V_ACCEPT) wrong++;             /* an attack accepted */
+            if (v == V_ACCEPT) wrong++;
+            else if (v == V_DROPPED) att_drop++;
             else att_rej++;
         }
     }
-    printf("---- receiver summary ----\n");
-    printf("genuine frames accepted     : %d / %d\n", gen_ok, gen);
-    printf("attack frames rejected      : %d / %d  (bad MAC %d, replay %d, malformed %d)\n", att_rej, att, badmac, replay, malformed);
-    printf("not verified (fail closed)  : %d\n", unverified);
-    printf("%swrong verdicts              : %d%s\n", wrong ? RED : GREEN, wrong, OFF);
-    cmac_close(&m);
-    close(s);
+    fclose(f);
+    printf("---- score (receiver's verdicts vs. the sender's own record) ----\n");
+    printf("frames sent by ECU A          : %d, received: %d\n", ns, gen);
+    printf("genuine frames accepted       : %d / %d\n", gen_ok, gen);
+    if (gen_drop) printf("genuine frames dropped        : %d  (device unavailable: fail closed)\n", gen_drop);
+    printf("attack frames rejected        : %d / %d%s\n", att_rej, att, att_drop ? "  (+ dropped, fail closed)" : "");
+    if (att_drop) printf("attack frames dropped         : %d\n", att_drop);
+    printf("%swrong verdicts                : %d%s\n", wrong ? RED : GREEN, wrong, OFF);
     return wrong ? 1 : 0;
 }
 
@@ -560,7 +624,6 @@ static int attack_one(int s, struct sockaddr_in *sa, const char *tap, const char
         fprintf(stderr, "vcsecoc: unknown attack %s\n", kind);
         return 1;
     }
-    f.label = 1;
     uint8_t b[FRAMELEN];
     frame_pack(&f, b);
     fflush(stdout);
@@ -579,7 +642,7 @@ static int cmd_attack(const char *host, const char *port, const char *tap, long 
             for (int j = 0; j < 4; j++) { rc |= attack_one(s, &sa, tap, all[j]); msleep(ms); }
         } else {
             rc |= attack_one(s, &sa, tap, kinds[i]);
-            msleep(ms);
+            if (i + 1 < n) msleep(ms);
         }
     }
     close(s);
@@ -598,10 +661,13 @@ int main(int argc, char *argv[])
     else if (argc == 3 && !strcmp(argv[1], "keygen")) rc = cmd_keygen(argv[2]);
     else if ((argc == 7 || argc == 8) && !strcmp(argv[1], "send"))
         rc = cmd_send(argv[2], argv[3], argv[4], atoi(argv[5]), atol(argv[6]), argc == 8 ? argv[7] : NULL);
-    else if ((argc == 4 || argc == 5) && !strcmp(argv[1], "recv")) rc = cmd_recv(argv[2], argv[3], argc == 5 ? atoi(argv[4]) : 5);
+    else if (argc >= 4 && argc <= 7 && !strcmp(argv[1], "recv"))
+        rc = cmd_recv(argv[2], argv[3], argc >= 5 ? atoi(argv[4]) : 5, argc >= 6 ? atoi(argv[5]) : 1, argc >= 7 ? argv[6] : NULL);
+    else if (argc == 4 && !strcmp(argv[1], "score")) rc = cmd_score(argv[2], argv[3]);
     else if (argc >= 7 && !strcmp(argv[1], "attack")) rc = cmd_attack(argv[2], argv[3], argv[4], atol(argv[5]), argc - 6, argv + 6);
     else fprintf(stderr, "usage: %s selftest [N] | keygen KEYFILE | send KEYFILE HOST PORT COUNT MS [TAPFILE]\n"
-                         "       | recv KEYFILE PORT [IDLE_S] | attack HOST PORT TAPFILE MS forge|wrongkey|bitflip|replay|all...\n", argv[0]);
+                         "       | recv KEYFILE PORT [IDLE_S [EVERY [VERDICTS]]] | score TAPFILE VERDICTS\n"
+                         "       | attack HOST PORT TAPFILE MS forge|wrongkey|bitflip|replay|all...\n", argv[0]);
     qcrypto_uninit();
     return rc;
 }
