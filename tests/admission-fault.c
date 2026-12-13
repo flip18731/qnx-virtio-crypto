@@ -42,8 +42,21 @@ extern int __real_vcrypto_hw_cipher(vcrypto_dev_t *, uint64_t, uint32_t, uint32_
 int __wrap_vcrypto_hw_cipher(vcrypto_dev_t *dev, uint64_t sid, uint32_t op, uint32_t algo,
     const uint8_t *iv, uint32_t ivlen, const uint8_t *src, uint8_t *dst, uint32_t len, int *status)
 {
-    int rc = __real_vcrypto_hw_cipher(dev, sid, op, algo, iv, ivlen, src, dst, len, status);
     const char *test = getenv("VC_LAB_CASE");
+    /* Strategy matrix: the driver dies before the request reaches the device. */
+    if (test && !strcmp(test,"ota-exit-before") && dev->startup_requests &&
+        op == VCRYPTO_OP_DECRYPT && len == 32768 && dev->requests == 1) {
+        fprintf(stderr, "LAB exit before device request=2 pid=%d\n", (int)getpid());
+        fflush(stderr);
+        _exit(77);
+    }
+    int rc = __real_vcrypto_hw_cipher(dev, sid, op, algo, iv, ivlen, src, dst, len, status);
+    /* Strategy matrix: the device completes but reports an error status. */
+    if (test && !strcmp(test,"ota-error") && rc == EOK && *status == 0 &&
+        dev->startup_requests && op == VCRYPTO_OP_DECRYPT && len == 32768 && dev->requests == 2) {
+        *status = 1;
+        fprintf(stderr, "LAB device error status request=2\n");
+    }
     if (test && !strcmp(test,"ota-flip") && rc == EOK && *status == 0 &&
         dev->startup_requests && op == VCRYPTO_OP_DECRYPT && len == 32768 &&
         getenv("VC_LAB_INDEX") && dev->requests == strtoul(getenv("VC_LAB_INDEX"),NULL,10)) {

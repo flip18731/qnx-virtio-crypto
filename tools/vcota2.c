@@ -34,6 +34,7 @@ typedef struct {
     uint64_t sid;
     vcrypto_identity_t id;
     int isolated;
+    unsigned long reqs, bytes;  /* requests dispatched to this device (cost, not time) */
 } lane;
 
 static size_t padded(size_t n) { return n + BLOCK - n % BLOCK; }
@@ -135,6 +136,8 @@ static int request(lane *d, const byte *iv, const byte *src, size_t n, byte *dst
     SETIOV(&send[2], (void *)src, n);
     SETIOV(&reply[0], &h, sizeof(h));
     SETIOV(&reply[1], dst, n);
+    d->reqs++;
+    d->bytes += n;
     int rc = devctlv(d->fd, DCMD_VCRYPTO_CIPHER, 3, 2, send, reply, NULL);
     if (rc != EOK) return rc;
     return h.status == 0 && h.len == n && h.session_id == d->sid ? EOK : EIO;
@@ -160,12 +163,126 @@ static int recover(lane *d, int rc, uint64_t start, const byte *key, const byte 
     if (d->fd < 0 || request(d,iv,src,n,dst) != EOK ||
         !digest(dst,n,check) || !same(check,hash,HASH)) return 0;
     ++*recoveries;
-    printf("RECOVER lane=%s chunk=%u us=%llu\n", d->path, chunk,
-           (unsigned long long)(micros()-start));
+    if (start) printf("RECOVER lane=%s chunk=%u us=%llu\n", d->path, chunk,
+                      (unsigned long long)(micros()-start));
+    else printf("RECOVER lane=%s chunk=%u\n", d->path, chunk);
     return 1;
 }
 
+static void cost(const char *strategy, const lane dev[2])
+{
+    printf("COST strategy=%s requests_a=%lu requests_b=%lu bytes_a=%lu bytes_b=%lu\n", strategy,
+           dev[0].reqs, dev[1].reqs, dev[0].bytes, dev[1].bytes);
+}
+
+/* Accept one device answer for a chunk only if it matches the authenticated
+ * chunk digest. Returns 1 when result holds a verified answer. */
+static int verified(const byte *result, size_t n, const byte *want)
+{
+    byte h[HASH];
+    return digest(result,n,h) && same(h,want,HASH);
+}
+
+static int put(FILE *stage, const byte *result, size_t n, size_t off, size_t len, size_t body)
+{
+    size_t take = portion(len-off);
+    for (size_t i = take; i < n; ++i) if (result[i] != body-len) return 0;
+    return fwrite(result,1,take,stage) == take;
+}
+
+/* Strategy "single": one device. A lost connection is retried on the same
+ * device after its driver restarts; a wrong answer has no second source. */
+static int restore_single(FILE *stage, const byte *pkg, size_t len, const byte *key)
+{
+    lane dev[2] = {{.path="/dev/vcrypto-a",.fd=-1}, {.path="/dev/vcrypto-b",.fd=-1}};
+    byte answer[UNIT];
+    unsigned recoveries = 0;
+    int ok = 0;
+    if (!connect_lane(&dev[0],key)) { puts("REFUSE need one startup-checked device"); goto done; }
+    const byte *data = pkg + HEADER + chunks(len)*HASH;
+    size_t body = padded(len);
+    for (size_t off = 0; off < body; off += UNIT) {
+        unsigned chunk = (unsigned)(off/UNIT)+1;
+        size_t n = portion(body-off);
+        const byte *iv = off ? data+off-BLOCK : pkg+16, *want = pkg+HEADER+(chunk-1)*HASH;
+        int rc = request(&dev[0],iv,data+off,n,answer);
+        if (rc && !recover(&dev[0],rc,0,key,iv,data+off,n,answer,want,chunk,&recoveries)) {
+            printf("REFUSE device=A chunk=%u\n",chunk); goto done;
+        }
+        if (!verified(answer,n,want)) { printf("REFUSE chunk=%u digest mismatch, no second device\n",chunk); goto done; }
+        if (!put(stage,answer,n,off,len,body)) goto done;
+    }
+    printf("VERIFIED pid=%d chunks=%zu recoveries=%u\n",(int)getpid(),chunks(len),recoveries);
+    ok = 1;
+done:
+    cost("single",dev);
+    drop(&dev[0]);
+    OPENSSL_cleanse(answer, sizeof(answer));
+    return ok;
+}
+
+/* Strategy "standby": A computes, B is asked only when A fails or its answer
+ * does not match the authenticated chunk digest. No waiting for A to restart. */
+static int restore_standby(FILE *stage, const byte *pkg, size_t len, const byte *key)
+{
+    lane dev[2] = {{.path="/dev/vcrypto-a",.fd=-1}, {.path="/dev/vcrypto-b",.fd=-1}};
+    byte answer[UNIT];
+    unsigned takeovers = 0, isolations = 0;
+    int ok = 0, a_up = 1;
+    if (!connect_lane(&dev[0],key) || !connect_lane(&dev[1],key) ||
+        dev[0].id.bus != dev[1].id.bus || dev[0].id.address == dev[1].id.address) {
+        puts("REFUSE need two distinct startup-checked devices"); goto done;
+    }
+    const byte *data = pkg + HEADER + chunks(len)*HASH;
+    size_t body = padded(len);
+    for (size_t off = 0; off < body; off += UNIT) {
+        unsigned chunk = (unsigned)(off/UNIT)+1;
+        size_t n = portion(body-off);
+        const byte *iv = off ? data+off-BLOCK : pkg+16, *want = pkg+HEADER+(chunk-1)*HASH;
+        /* A restarted driver on A is used again once it answers; one try, no sleep. */
+        if (!a_up && !dev[0].isolated && connect_lane(&dev[0],key)) a_up = 1;
+        int good = 0;
+        if (a_up && !dev[0].isolated) {
+            int rc = request(&dev[0],iv,data+off,n,answer);
+            if (rc) { drop(&dev[0]); a_up = 0; printf("TAKEOVER chunk=%u reason=A-error\n",chunk); }
+            else if (verified(answer,n,want)) good = 1;
+            else { dev[0].isolated = 1; drop(&dev[0]); isolations++;
+                   printf("ISOLATE lane=A chunk=%u reason=digest\n",chunk); }
+        }
+        if (!good) {
+            takeovers++;
+            if (dev[1].isolated || request(&dev[1],iv,data+off,n,answer) != EOK) {
+                printf("REFUSE device=B chunk=%u\n",chunk); goto done;
+            }
+            if (!verified(answer,n,want)) { printf("REFUSE chunk=%u digest mismatch on both devices\n",chunk); goto done; }
+        }
+        if (!put(stage,answer,n,off,len,body)) goto done;
+    }
+    printf("VERIFIED pid=%d chunks=%zu takeovers=%u isolations=%u\n",(int)getpid(),chunks(len),takeovers,isolations);
+    ok = 1;
+done:
+    cost("standby",dev);
+    drop(&dev[0]);
+    drop(&dev[1]);
+    OPENSSL_cleanse(answer, sizeof(answer));
+    return ok;
+}
+
+static int restore_dual(FILE *stage, const byte *pkg, size_t len, const byte *key);
+
+/* VCOTA2_STRATEGY selects how device answers are obtained: dual (default,
+ * both devices compute every chunk), standby or single. See docs/STRATEGY.md. */
 static int restore(FILE *stage, const byte *pkg, size_t len, const byte *key)
+{
+    const char *s = getenv("VCOTA2_STRATEGY");
+    if (!s || !strcmp(s,"dual")) return restore_dual(stage,pkg,len,key);
+    if (!strcmp(s,"standby")) return restore_standby(stage,pkg,len,key);
+    if (!strcmp(s,"single")) return restore_single(stage,pkg,len,key);
+    puts("REFUSE VCOTA2_STRATEGY must be dual, standby or single");
+    return 0;
+}
+
+static int restore_dual(FILE *stage, const byte *pkg, size_t len, const byte *key)
 {
     lane dev[2] = {{.path="/dev/vcrypto-a",.fd=-1}, {.path="/dev/vcrypto-b",.fd=-1}};
     byte answer[2][UNIT], ref[UNIT], hash[HASH];
@@ -235,6 +352,7 @@ static int restore(FILE *stage, const byte *pkg, size_t len, const byte *key)
            (int)getpid(), chunks(len), dual, recoveries, repairs);
     ok = 1;
 done:
+    if (getenv("VCOTA2_STRATEGY")) cost("dual",dev);
     drop(&dev[0]);
     drop(&dev[1]);
     OPENSSL_cleanse(answer, sizeof(answer));

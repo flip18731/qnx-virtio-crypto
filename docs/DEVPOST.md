@@ -25,6 +25,13 @@ I retried the same update with two virtual devices behind one QNX resource manag
 I stopped the driver twice. My supervisor switched devices A → B → A. The same installer
 finished and all 6 MiB matched the source.
 
+What if the device itself is wrong? A startup self-test refuses a device with one flipped bit
+before it registers. A dual-device installer survived 100 driver exits in one update and caught
+a wrong answer that was reported as success. Then I asked whether two devices are worth it and
+[compared one device, a standby device and two devices](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/STRATEGY.md)
+under seven faults at different stages: no strategy installed a wrong image, standby completed
+every case that dual did with half the device work, and dual alone noticed a faulty spare early.
+
 The [three byte counters](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/PAIR.md)
 add up to 6,291,472 bytes, exactly the ciphertext length including padding. A separate
 test switched devices while an installer and a second client both used vcrypto.

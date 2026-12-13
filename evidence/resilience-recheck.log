@@ -1,0 +1,338 @@
+QNX localhost 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
+CASE prepare
+wrote demo.keys (AES-256 key + HMAC-SHA256 key, mode 0600)
+f88f1236c4f8e17a22ea8a0a4d9e74959def08da68e6cec5f3d3c8d1659df1df  current.img
+8c49b52180978d10c18ee92bf77d2bb1bda2d48d3ca8378b0f94b431abd59b2f  source.img
+SEALED2 bytes=4194304
+CASE tamper
+REFUSE package authentication or layout
+vcota2: install aborted before publication
+f88f1236c4f8e17a22ea8a0a4d9e74959def08da68e6cec5f3d3c8d1659df1df  current.img
+CASE unavailable
+REFUSE need two distinct startup-checked devices
+vcota2: install aborted before publication
+f88f1236c4f8e17a22ea8a0a4d9e74959def08da68e6cec5f3d3c8d1659df1df  current.img
+CASE unchecked
+startup AES-CBC: disabled (0 requests, 0 bytes)
+REFUSE need two distinct startup-checked devices
+vcota2: install aborted before publication
+f88f1236c4f8e17a22ea8a0a4d9e74959def08da68e6cec5f3d3c8d1659df1df  current.img
+CASE identical-error
+PAIR pid=425996 bus=1 A=0xa003c00 B=0xa003e00
+REFUSE chunk=2 digest mismatch
+vcota2: install aborted before publication
+f88f1236c4f8e17a22ea8a0a4d9e74959def08da68e6cec5f3d3c8d1659df1df  current.img
+SNAP a
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+sessions open  : 0
+requests       : 2
+bytes          : 65536
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+SNAP b
+virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
+sessions open  : 0
+requests       : 2
+bytes          : 65536
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+LAB flip request=2 status=0
+LAB flip request=2 status=0
+CASE failed-repair
+PAIR pid=532492 bus=1 A=0xa003c00 B=0xa003e00
+ISOLATE lane=A chunk=2 reference=verified
+REFUSE repair lane=B chunk=2
+vcota2: install aborted before publication
+f88f1236c4f8e17a22ea8a0a4d9e74959def08da68e6cec5f3d3c8d1659df1df  current.img
+SNAP a
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+sessions open  : 0
+requests       : 2
+bytes          : 65536
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+SNAP b
+virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
+sessions open  : 0
+requests       : 3
+bytes          : 98304
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+LAB flip request=2 status=0
+LAB flip request=3 status=0
+CASE readback
+PAIR pid=638988 bus=1 A=0xa003c00 B=0xa003e00
+VERIFIED pid=638988 chunks=129 dual=129 recoveries=0 repairs=0
+LAB altered staging file after sync
+REFUSE staged image digest mismatch
+vcota2: install aborted before publication
+f88f1236c4f8e17a22ea8a0a4d9e74959def08da68e6cec5f3d3c8d1659df1df  current.img
+SNAP a
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+sessions open  : 0
+requests       : 129
+bytes          : 4194320
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+SNAP b
+virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
+sessions open  : 0
+requests       : 129
+bytes          : 4194320
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+CASE boundaries
+MATCH size=0
+MATCH size=1
+MATCH size=15
+MATCH size=16
+MATCH size=17
+MATCH size=32767
+MATCH size=32768
+MATCH size=32769
+CASE reverse
+PAIR pid=1056780 bus=1 A=0xa003c00 B=0xa003e00
+ISOLATE lane=A chunk=2 reference=verified
+REPAIR lane=B chunk=2 bytes=32768
+VERIFIED pid=1056780 chunks=129 dual=2 recoveries=0 repairs=1
+INSTALLED2 readback=verified bytes=4194304
+8c49b52180978d10c18ee92bf77d2bb1bda2d48d3ca8378b0f94b431abd59b2f  reverse.img
+SNAP a
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+sessions open  : 0
+requests       : 2
+bytes          : 65536
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+SNAP b
+virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
+sessions open  : 0
+requests       : 130
+bytes          : 4227088
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+LAB flip request=2 status=0
+CASE stress
+CLIENT pid=1163276
+PAIR pid=1163276 bus=1 A=0xa003c00 B=0xa003e00
+RECOVER lane=/dev/vcrypto-a chunk=2 us=100748
+RECOVER lane=/dev/vcrypto-a chunk=3 us=126897
+RECOVER lane=/dev/vcrypto-a chunk=4 us=121944
+RECOVER lane=/dev/vcrypto-a chunk=5 us=113530
+RECOVER lane=/dev/vcrypto-a chunk=6 us=129435
+RECOVER lane=/dev/vcrypto-a chunk=7 us=107242
+RECOVER lane=/dev/vcrypto-a chunk=8 us=94322
+RECOVER lane=/dev/vcrypto-a chunk=9 us=146275
+RECOVER lane=/dev/vcrypto-a chunk=10 us=155141
+RECOVER lane=/dev/vcrypto-a chunk=11 us=111758
+RECOVER lane=/dev/vcrypto-a chunk=12 us=146381
+RECOVER lane=/dev/vcrypto-a chunk=13 us=120525
+RECOVER lane=/dev/vcrypto-a chunk=14 us=115733
+RECOVER lane=/dev/vcrypto-a chunk=15 us=137249
+RECOVER lane=/dev/vcrypto-a chunk=16 us=133395
+RECOVER lane=/dev/vcrypto-a chunk=17 us=140663
+RECOVER lane=/dev/vcrypto-a chunk=18 us=160044
+RECOVER lane=/dev/vcrypto-a chunk=19 us=113510
+RECOVER lane=/dev/vcrypto-a chunk=20 us=115452
+RECOVER lane=/dev/vcrypto-a chunk=21 us=104471
+RECOVER lane=/dev/vcrypto-a chunk=22 us=109935
+RECOVER lane=/dev/vcrypto-a chunk=23 us=110287
+RECOVER lane=/dev/vcrypto-a chunk=24 us=110681
+RECOVER lane=/dev/vcrypto-a chunk=25 us=86403
+RECOVER lane=/dev/vcrypto-a chunk=26 us=82697
+RECOVER lane=/dev/vcrypto-a chunk=27 us=93870
+RECOVER lane=/dev/vcrypto-a chunk=28 us=100344
+RECOVER lane=/dev/vcrypto-a chunk=29 us=69491
+RECOVER lane=/dev/vcrypto-a chunk=30 us=109799
+RECOVER lane=/dev/vcrypto-a chunk=31 us=105210
+RECOVER lane=/dev/vcrypto-a chunk=32 us=95307
+RECOVER lane=/dev/vcrypto-a chunk=33 us=106221
+RECOVER lane=/dev/vcrypto-a chunk=34 us=93167
+RECOVER lane=/dev/vcrypto-a chunk=35 us=102417
+RECOVER lane=/dev/vcrypto-a chunk=36 us=98387
+RECOVER lane=/dev/vcrypto-a chunk=37 us=95211
+RECOVER lane=/dev/vcrypto-a chunk=38 us=87875
+RECOVER lane=/dev/vcrypto-a chunk=39 us=68223
+RECOVER lane=/dev/vcrypto-a chunk=40 us=97541
+RECOVER lane=/dev/vcrypto-a chunk=41 us=94418
+RECOVER lane=/dev/vcrypto-a chunk=42 us=99924
+RECOVER lane=/dev/vcrypto-a chunk=43 us=98646
+RECOVER lane=/dev/vcrypto-a chunk=44 us=107460
+RECOVER lane=/dev/vcrypto-a chunk=45 us=91973
+RECOVER lane=/dev/vcrypto-a chunk=46 us=96586
+RECOVER lane=/dev/vcrypto-a chunk=47 us=101810
+RECOVER lane=/dev/vcrypto-a chunk=48 us=113274
+RECOVER lane=/dev/vcrypto-a chunk=49 us=110363
+RECOVER lane=/dev/vcrypto-a chunk=50 us=114288
+RECOVER lane=/dev/vcrypto-a chunk=51 us=92894
+RECOVER lane=/dev/vcrypto-a chunk=52 us=100252
+RECOVER lane=/dev/vcrypto-a chunk=53 us=94812
+RECOVER lane=/dev/vcrypto-a chunk=54 us=84517
+RECOVER lane=/dev/vcrypto-a chunk=55 us=101690
+RECOVER lane=/dev/vcrypto-a chunk=56 us=84498
+RECOVER lane=/dev/vcrypto-a chunk=57 us=99165
+RECOVER lane=/dev/vcrypto-a chunk=58 us=110986
+RECOVER lane=/dev/vcrypto-a chunk=59 us=91317
+RECOVER lane=/dev/vcrypto-a chunk=60 us=84646
+RECOVER lane=/dev/vcrypto-a chunk=61 us=101292
+RECOVER lane=/dev/vcrypto-a chunk=62 us=100548
+RECOVER lane=/dev/vcrypto-a chunk=63 us=113486
+RECOVER lane=/dev/vcrypto-a chunk=64 us=122850
+RECOVER lane=/dev/vcrypto-a chunk=65 us=197068
+RECOVER lane=/dev/vcrypto-a chunk=66 us=161009
+RECOVER lane=/dev/vcrypto-a chunk=67 us=106319
+RECOVER lane=/dev/vcrypto-a chunk=68 us=106083
+RECOVER lane=/dev/vcrypto-a chunk=69 us=119675
+RECOVER lane=/dev/vcrypto-a chunk=70 us=163326
+RECOVER lane=/dev/vcrypto-a chunk=71 us=135512
+RECOVER lane=/dev/vcrypto-a chunk=72 us=112959
+RECOVER lane=/dev/vcrypto-a chunk=73 us=120655
+RECOVER lane=/dev/vcrypto-a chunk=74 us=84775
+RECOVER lane=/dev/vcrypto-a chunk=75 us=73398
+RECOVER lane=/dev/vcrypto-a chunk=76 us=61373
+RECOVER lane=/dev/vcrypto-a chunk=77 us=61264
+RECOVER lane=/dev/vcrypto-a chunk=78 us=61245
+RECOVER lane=/dev/vcrypto-a chunk=79 us=58408
+RECOVER lane=/dev/vcrypto-a chunk=80 us=89337
+RECOVER lane=/dev/vcrypto-a chunk=81 us=48967
+RECOVER lane=/dev/vcrypto-a chunk=82 us=75209
+RECOVER lane=/dev/vcrypto-a chunk=83 us=49071
+RECOVER lane=/dev/vcrypto-a chunk=84 us=85897
+RECOVER lane=/dev/vcrypto-a chunk=85 us=70617
+RECOVER lane=/dev/vcrypto-a chunk=86 us=85869
+RECOVER lane=/dev/vcrypto-a chunk=87 us=61197
+RECOVER lane=/dev/vcrypto-a chunk=88 us=58564
+RECOVER lane=/dev/vcrypto-a chunk=89 us=72666
+RECOVER lane=/dev/vcrypto-a chunk=90 us=62920
+RECOVER lane=/dev/vcrypto-a chunk=91 us=70911
+RECOVER lane=/dev/vcrypto-a chunk=92 us=59504
+RECOVER lane=/dev/vcrypto-a chunk=93 us=99551
+RECOVER lane=/dev/vcrypto-a chunk=94 us=120018
+RECOVER lane=/dev/vcrypto-a chunk=95 us=120913
+RECOVER lane=/dev/vcrypto-a chunk=96 us=113047
+RECOVER lane=/dev/vcrypto-a chunk=97 us=109381
+RECOVER lane=/dev/vcrypto-a chunk=98 us=98865
+RECOVER lane=/dev/vcrypto-a chunk=99 us=115303
+RECOVER lane=/dev/vcrypto-a chunk=100 us=159824
+RECOVER lane=/dev/vcrypto-a chunk=101 us=120979
+ISOLATE lane=B chunk=105 reference=verified
+REPAIR lane=A chunk=105 bytes=32768
+VERIFIED pid=1163276 chunks=129 dual=105 recoveries=100 repairs=1
+INSTALLED2 readback=verified bytes=4194304
+LAB lost pid=1122307 completed=2 replied=1
+LAB lost pid=1171459 completed=2 replied=1
+LAB lost pid=1179651 completed=2 replied=1
+LAB lost pid=1187843 completed=2 replied=1
+LAB lost pid=1196035 completed=2 replied=1
+LAB lost pid=1204227 completed=2 replied=1
+LAB lost pid=1212419 completed=2 replied=1
+LAB lost pid=1220611 completed=2 replied=1
+LAB lost pid=1228803 completed=2 replied=1
+LAB lost pid=1236995 completed=2 replied=1
+LAB lost pid=1245187 completed=2 replied=1
+LAB lost pid=1253379 completed=2 replied=1
+LAB lost pid=1261571 completed=2 replied=1
+LAB lost pid=1269763 completed=2 replied=1
+LAB lost pid=1277955 completed=2 replied=1
+LAB lost pid=1286147 completed=2 replied=1
+LAB lost pid=1294339 completed=2 replied=1
+LAB lost pid=1302531 completed=2 replied=1
+LAB lost pid=1310723 completed=2 replied=1
+LAB lost pid=1318915 completed=2 replied=1
+LAB lost pid=1327107 completed=2 replied=1
+LAB lost pid=1335299 completed=2 replied=1
+LAB lost pid=1343491 completed=2 replied=1
+LAB lost pid=1351683 completed=2 replied=1
+LAB lost pid=1359875 completed=2 replied=1
+LAB lost pid=1368067 completed=2 replied=1
+LAB lost pid=1376259 completed=2 replied=1
+LAB lost pid=1384451 completed=2 replied=1
+LAB lost pid=1392643 completed=2 replied=1
+LAB lost pid=1400835 completed=2 replied=1
+LAB lost pid=1409027 completed=2 replied=1
+LAB lost pid=1417219 completed=2 replied=1
+LAB lost pid=1425411 completed=2 replied=1
+LAB lost pid=1433603 completed=2 replied=1
+LAB lost pid=1441795 completed=2 replied=1
+LAB lost pid=1449987 completed=2 replied=1
+LAB lost pid=1458179 completed=2 replied=1
+LAB lost pid=1466371 completed=2 replied=1
+LAB lost pid=1474563 completed=2 replied=1
+LAB lost pid=1482755 completed=2 replied=1
+LAB lost pid=1490947 completed=2 replied=1
+LAB lost pid=1499139 completed=2 replied=1
+LAB lost pid=1507331 completed=2 replied=1
+LAB lost pid=1515523 completed=2 replied=1
+LAB lost pid=1523715 completed=2 replied=1
+LAB lost pid=1531907 completed=2 replied=1
+LAB lost pid=1540099 completed=2 replied=1
+LAB lost pid=1548291 completed=2 replied=1
+LAB lost pid=1556483 completed=2 replied=1
+LAB lost pid=1564675 completed=2 replied=1
+LAB lost pid=1572867 completed=2 replied=1
+LAB lost pid=1581059 completed=2 replied=1
+LAB lost pid=1589251 completed=2 replied=1
+LAB lost pid=1597443 completed=2 replied=1
+LAB lost pid=1605635 completed=2 replied=1
+LAB lost pid=1613827 completed=2 replied=1
+LAB lost pid=1622019 completed=2 replied=1
+LAB lost pid=1630211 completed=2 replied=1
+LAB lost pid=1638403 completed=2 replied=1
+LAB lost pid=1646595 completed=2 replied=1
+LAB lost pid=1654787 completed=2 replied=1
+LAB lost pid=1662979 completed=2 replied=1
+LAB lost pid=1671171 completed=2 replied=1
+LAB lost pid=1679363 completed=2 replied=1
+LAB lost pid=1687555 completed=2 replied=1
+LAB lost pid=1695747 completed=2 replied=1
+LAB lost pid=1703939 completed=2 replied=1
+LAB lost pid=1712131 completed=2 replied=1
+LAB lost pid=1720323 completed=2 replied=1
+LAB lost pid=1728515 completed=2 replied=1
+LAB lost pid=1736707 completed=2 replied=1
+LAB lost pid=1744899 completed=2 replied=1
+LAB lost pid=1753091 completed=2 replied=1
+LAB lost pid=1761283 completed=2 replied=1
+LAB lost pid=1769475 completed=2 replied=1
+LAB lost pid=1777667 completed=2 replied=1
+LAB lost pid=1785859 completed=2 replied=1
+LAB lost pid=1794051 completed=2 replied=1
+LAB lost pid=1802243 completed=2 replied=1
+LAB lost pid=1810435 completed=2 replied=1
+LAB lost pid=1818627 completed=2 replied=1
+LAB lost pid=1826819 completed=2 replied=1
+LAB lost pid=1835011 completed=2 replied=1
+LAB lost pid=1843203 completed=2 replied=1
+LAB lost pid=1851395 completed=2 replied=1
+LAB lost pid=1859587 completed=2 replied=1
+LAB lost pid=1867779 completed=2 replied=1
+LAB lost pid=1875971 completed=2 replied=1
+LAB lost pid=1884163 completed=2 replied=1
+LAB lost pid=1892355 completed=2 replied=1
+LAB lost pid=1900547 completed=2 replied=1
+LAB lost pid=1908739 completed=2 replied=1
+LAB lost pid=1916931 completed=2 replied=1
+LAB lost pid=1925123 completed=2 replied=1
+LAB lost pid=1933315 completed=2 replied=1
+LAB lost pid=1941507 completed=2 replied=1
+LAB lost pid=1949699 completed=2 replied=1
+LAB lost pid=1957891 completed=2 replied=1
+LAB lost pid=1966083 completed=2 replied=1
+LAB lost pid=1974275 completed=2 replied=1
+LAB flip request=105 status=0
+SNAP a
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+sessions open  : 0
+requests       : 30
+bytes          : 950288
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+SNAP b
+virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
+sessions open  : 0
+requests       : 105
+bytes          : 3440640
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+8c49b52180978d10c18ee92bf77d2bb1bda2d48d3ca8378b0f94b431abd59b2f  current.img
+RESILIENCE COMPLETE

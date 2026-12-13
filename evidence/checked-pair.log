@@ -4,8 +4,8 @@ wrote demo.keys (AES-256 key + HMAC-SHA256 key, mode 0600)
 sealed previous.img -> old.sealed: 1048576 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
 sealed source.img -> update.sealed: 6291456 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
 SEALED 6291536
-2a2aa11f3109ae4829b8807647aa9fa552a81a51ec6b667c8f1613facef8d536  previous.img
-c8ca2b2f2df4fb496e1e5eb2c3a99d920301056e18a2e65e4637f887b99a2ec5  source.img
+12bcf466e7dbcccc6c17686dd2e88258426ad488c47914389c78eb6addf25d37  previous.img
+3b0c06a8a499c91aefb2330e6e023bf142e37ffcd7c5e14579d324fbe5a14384  source.img
 CASE fallback
 authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
 decrypting on openssl-3 (tag hw)
@@ -13,7 +13,7 @@ decrypting on openssl-3 (tag hw)
     4 MiB decrypted
     6 MiB decrypted
 installed fallback.img: 6291456 bytes
-c8ca2b2f2df4fb496e1e5eb2c3a99d920301056e18a2e65e4637f887b99a2ec5  fallback.img
+3b0c06a8a499c91aefb2330e6e023bf142e37ffcd7c5e14579d324fbe5a14384  fallback.img
 CASE refused
 authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
 provider policy: refused openssl-3 for aes-256-cbc (tag hw), vcrypto required
@@ -47,7 +47,7 @@ CASE provisioned
 authenticated: HMAC-SHA256 ok (tag sw), 1048576-byte image
 decrypting on vcrypto (tag hw)
 installed current.img: 1048576 bytes
-2a2aa11f3109ae4829b8807647aa9fa552a81a51ec6b667c8f1613facef8d536  current.img
+12bcf466e7dbcccc6c17686dd2e88258426ad488c47914389c78eb6addf25d37  current.img
 No temporary image
 AES-CMAC composed from AES-CBC on vcrypto (tag hw)
   RFC 4493 subkey K1   fbeed618357133667c85e08f7236a8de  ok
@@ -62,7 +62,7 @@ authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
 decrypting on vcrypto (tag hw)
     2 MiB decrypted
 vcota: install failed (I/O), current.img.part removed
-2a2aa11f3109ae4829b8807647aa9fa552a81a51ec6b667c8f1613facef8d536  current.img
+12bcf466e7dbcccc6c17686dd2e88258426ad488c47914389c78eb6addf25d37  current.img
 No temporary image
 CASE switched
 Installer pid=524299
@@ -113,14 +113,14 @@ bytes          : 2031648
 errors         : 0
 startup AES-CBC: PASS (6 requests, 192 bytes)
 END SNAP
-c8ca2b2f2df4fb496e1e5eb2c3a99d920301056e18a2e65e4637f887b99a2ec5  current.img
+3b0c06a8a499c91aefb2330e6e023bf142e37ffcd7c5e14579d324fbe5a14384  current.img
 No temporary image
 CASE before
 [PASS] P1 client at priority 30: measured driver thread priority 30: requests ok=y, sent at 30, driver thread ran at 30
 [PASS] P2 client at priority 7: measured driver thread priority 7: requests ok=y, sent at 7, driver thread ran at 7
 summary: 2 pass, 0 fail
 CASE concurrent
-Clients installer=1290252 roundtrip=1015819
+Clients installer=1298444 roundtrip=1007627
 SNAP BOTH
 devc-vcrypto: virtio-crypto driver for QNX OS 8.0
 virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
@@ -129,12 +129,12 @@ services       : 0x7 (cipher)
 cipher algos   : aes-cbc
 max key / req  : 64 bytes / 65536 bytes (device: 1048576)
 sessions open  : 2
-requests       : 995
-bytes          : 6223920
+requests       : 957
+bytes          : 6129648
 errors         : 0
 startup AES-CBC: PASS (6 requests, 192 bytes)
 END SNAP
-STOP vcrypto-pair: index=0 pid=929805
+STOP vcrypto-pair: index=0 pid=921613
 authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
 decrypting on vcrypto (tag hw)
     2 MiB decrypted
@@ -148,7 +148,7 @@ round trip  150: ok (0 failed so far)
 round trip  200: ok (0 failed so far)
 round trip  250: ok (0 failed so far)
 250 round trips, 0 failed
-c8ca2b2f2df4fb496e1e5eb2c3a99d920301056e18a2e65e4637f887b99a2ec5  concurrent.img
+3b0c06a8a499c91aefb2330e6e023bf142e37ffcd7c5e14579d324fbe5a14384  concurrent.img
 SNAP B2
 devc-vcrypto: virtio-crypto driver for QNX OS 8.0
 virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
@@ -157,8 +157,8 @@ services       : 0x7 (cipher)
 cipher algos   : aes-cbc
 max key / req  : 64 bytes / 65536 bytes (device: 1048576)
 sessions open  : 0
-requests       : 2746
-bytes          : 10262400
+requests       : 2774
+bytes          : 10328000
 errors         : 0
 startup AES-CBC: PASS (6 requests, 192 bytes)
 END SNAP
@@ -172,7 +172,7 @@ vcrypto-supervise: devc-vcrypto exited (status 137), restart #1
 vcrypto-pair: index=1 pid=667661
 Killed
 vcrypto-supervise: devc-vcrypto exited (status 137), restart #2
-vcrypto-pair: index=0 pid=929805
+vcrypto-pair: index=0 pid=921613
 Killed
 vcrypto-supervise: devc-vcrypto exited (status 137), restart #3
 vcrypto-pair: index=1 pid=1441806

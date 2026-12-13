@@ -2,6 +2,8 @@
 
 One installer process updated a 4 MiB image while **100 distinct QNX driver processes** exited after computing a result and before replying. At chunk 105 a lab wrapper changed one bit in device B's successful reply. The installer used an independent calculation to identify the incorrect answer, closed its session on B, obtained a fresh result from A, and verified the entire staged image before replacing the old one.
 
+Is the second device worth its cost? See the [controlled comparison](STRATEGY.md) of one device, a standby device and two devices.
+
 [First guest log](../evidence/resilience.log) · [Second guest log](../evidence/resilience-repeat.log) · [Installer](../tools/vcota2.c) · [Guest test](../tests/resilience-guest.sh)
 
 ## Verify the evidence
@@ -11,6 +13,7 @@ Run these commands from the repository root with Node.js 20 or later. No SDK or 
 ```sh
 node tests/check-resilience.cjs
 node tests/check-resilience.cjs evidence/resilience-repeat.log
+node tests/check-resilience.cjs evidence/resilience-recheck.log
 ```
 
 The [checker](../tests/check-resilience.cjs) requires matching source and output digests, the same installer PID before and after the failures, 100 different terminated driver PIDs, 100 verified recoveries, distinct MMIO addresses and IRQs, and zero open sessions at each final snapshot. It also checks the adverse cases and rejects 347 altered versions of each transcript. This checks internal consistency. Anyone can edit a text file. Reproduce the experiment in a fresh guest to test the code.
@@ -19,6 +22,7 @@ The [checker](../tests/check-resilience.cjs) requires matching source and output
 |---|---:|---:|---:|---:|---:|
 | First | 100/100 | 58.432 ms | 96.381 ms | 117.795 ms | 143.884 ms |
 | Second | 100/100 | 59.386 ms | 111.418 ms | 145.295 ms | 150.712 ms |
+| [Re-check](../evidence/resilience-recheck.log), installer with the [strategy option](STRATEGY.md) | 100/100 | 101.491 ms | 155.141 ms | 163.326 ms | 197.068 ms |
 
 Each interval starts when the installer sees an error from a cipher request. It ends after reconnecting to the same device address, recreating the session, replaying the chunk and matching its authenticated digest. It includes the request on B if A failed first. It excludes time before the IPC error and the later file commit. The installer records guest monotonic microseconds. The median averages the two central samples. Percentiles use nearest rank. Host load, the 10 ms retry sleep and scheduling affect the results. They describe this test harness in emulation and establish no deadline guarantee.
 

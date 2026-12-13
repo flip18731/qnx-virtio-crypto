@@ -6,7 +6,7 @@
 
 **In one sentence:** QNX guests on a shared vehicle computer get the host's crypto engine through
 the standard virtio-crypto device, with no application changes, and a crash of the crypto
-driver costs a restart, never a wrong result.
+driver costs a restart: in every recorded run no wrong result was accepted.
 
 **Two genuine messages said 105 km/h. Why did the receiver drop one?** At counter 32 the
 receiver verified the speed. At counter 84 its crypto driver was offline, so it discarded a
@@ -20,7 +20,7 @@ AI-generated illustration; every value on it comes from the QNX logs).
 AES-CMAC on each guest's own virtio-crypto device. Real output (excerpt, lines unchanged) from
 <a href="evidence/ecu-run.log">evidence/ecu-run.log</a>.</sub></p>
 
-**Check it in 6 minutes**
+**Check it in 7 minutes**
 
 | | What | Where | Time |
 |---|---|---|---|
@@ -28,9 +28,10 @@ AES-CMAC on each guest's own virtio-crypto device. Real output (excerpt, lines u
 | 2 | An OTA update installed while the driver is killed twice: same SHA-256, a tampered copy rejected | [`evidence/demo-run.log`](evidence/demo-run.log), scene 7 | 1 min |
 | 3 | Two virtual devices behind one `/dev/vcrypto`: the driver is stopped twice during a 6 MiB update, the supervisor switches A → B → A, the byte counters add up to the ciphertext | [docs/PAIR.md](docs/PAIR.md); check offline with `node tests/check-pair.cjs` | 1 min |
 | 4 | A device that answers wrongly: a startup self-test refuses a device with one flipped bit; a dual-device installer catches a wrong answer reported as success | [docs/ADMISSION.md](docs/ADMISSION.md), [docs/RESILIENCE.md](docs/RESILIENCE.md); `node tests/check-admission.cjs`, `node tests/check-resilience.cjs` | 1 min |
-| 5 | 1,000,000 hostile messages: 0 crashes, 0 hangs, 0 leaked device sessions | [`evidence/fuzz-run.log`](evidence/fuzz-run.log) | 30 s |
-| 6 | The code behind it: interrupt thread, reconnect after a restart, the frame check | [Code tour](#code-tour) | 1 min |
-| 7 | What is not tested | [Limitations](#limitations) | 30 s |
+| 5 | Do you need two devices? One device, a standby device and two devices compared under seven faults at different stages: all three stay correct, standby completes every case at half the device work of dual | [docs/STRATEGY.md](docs/STRATEGY.md); `node tests/check-strategy.cjs` | 1 min |
+| 6 | 1,000,000 hostile messages: 0 crashes, 0 hangs, 0 leaked device sessions | [`evidence/fuzz-run.log`](evidence/fuzz-run.log) | 30 s |
+| 7 | The code behind it: interrupt thread, reconnect after a restart, the frame check | [Code tour](#code-tour) | 1 min |
+| 8 | What is not tested | [Limitations](#limitations) | 30 s |
 
 The `node tests/check-*.cjs` scripts need only Node.js 20+, no QNX SDK. They check that the saved
 logs are complete and consistent; re-running the experiments needs QNX and QEMU.
@@ -541,7 +542,7 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
 | `config/` | SLM configuration and the mkqnximage option `--vcrypto` |
 | `scripts/` | build/deploy loop, QEMU launchers, restart supervisor, scripted demo, guard experiments |
 | `codelab/` | [the codelab](codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md), in the Markdown format of the QNX codelabs repository |
-| `docs/` | [SAFETY](docs/SAFETY.md), [AI](docs/AI.md), [MODEL_CARD](docs/MODEL_CARD.md), [AARCH64](docs/AARCH64.md), [DEMO](docs/DEMO.md) (video script), [DEVPOST](docs/DEVPOST.md) (submission text) |
+| `docs/` | [SAFETY](docs/SAFETY.md), [AI](docs/AI.md), [MODEL_CARD](docs/MODEL_CARD.md), [AARCH64](docs/AARCH64.md), [PAIR](docs/PAIR.md), [ADMISSION](docs/ADMISSION.md), [RESILIENCE](docs/RESILIENCE.md), [STRATEGY](docs/STRATEGY.md), [DEMO](docs/DEMO.md) (video script), [DEVPOST](docs/DEVPOST.md) (submission text) |
 | `evidence/` | logs of the demo, two-ECU, fuzz, AArch64 and vcguard runs that back the results above |
 | `video/` | Earlier film and renderer. [The missing 105](docs/DEMO.md) uses the ECU log and the [Arm serial recording](evidence/pair-run.cast). |
 
