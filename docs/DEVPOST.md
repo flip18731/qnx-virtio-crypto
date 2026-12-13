@@ -9,92 +9,61 @@ is in [DEVPOST-LONG.md](DEVPOST-LONG.md); the repository README covers the rest.
 
 devc-vcrypto: a virtio-crypto driver for QNX OS 8.0
 
-## Tagline (one line)
+## Tagline
 
 One installer survived 100 forced driver exits and caught a one-bit error reported as success.
 
 ## About the project
 
-### What happens when a crypto driver disappears mid-update?
+For vehicle software teams, I built **devc-vcrypto**, a virtio-crypto driver that runs as a separate user-space resource manager on QNX OS 8.0. In an Arm guest on QEMU with two software-backed devices, I forced 100 driver exits during one 4 MiB test update. A script restarted the driver each time. The same installer caught an injected one-bit error reported as success, repaired the chunk and matched the source SHA-256.
 
-I built a virtio-crypto driver, `devc-vcrypto`, as a QNX OS 8.0 user-space resource manager. In an
-Arm guest on QEMU, I forced the driver to exit 100 times after decryption but before it could
-reply. A lab script restarted it each time, and the same installer process reconnected and
-retried only the interrupted chunk. When a test hook flipped one bit in device B's answer and
-left the success status intact, the installer isolated B and had A compute the chunk again. The
-4 MiB test image matched the source SHA-256.
+**What if both devices agree on the wrong answer?** In a separate test, the installer [refused the update](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L20-L24) and kept the old image. Every chunk must match an authenticated digest. When I [made the repair fail too](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L41-L46), the installer again preserved the previous image.
 
-The evidence, line by line: the installer started as [`CLIENT pid=1163276`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L116); after the
-run it reported [`VERIFIED pid=1163276 ... recoveries=100 repairs=1`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L218-L221) with B
-isolated and chunk 105 repaired on A, then read the staged file back. [The installed SHA-256](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L337)
-equals [the source](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L5).
+### How the installer survived
 
-Why this matters: cars now run several operating systems as virtual machines on one chip. The
-guests need crypto for signed updates and secure messages, and the standard way to give a VM a
-crypto device is virtio-crypto. I found no public driver for it on QNX OS 8.0. The driver supports
-x86-64 (PCI) and Arm (virtio-mmio). Because on QNX it is an ordinary process reached only through
-message passing, its death costs a restart, not the applications that use it.
+The driver registers with [resmgr_attach() in driver/main.c](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/main.c#L898). Applications talk to it through QNX message passing. In the 4 MiB dual-device test, a lab build exited after decryption, just before [MsgReplyv()](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/main.c#L527-L560). The installer stayed alive in its own process, reconnected and retried the interrupted chunk.
 
-**And when recovery cannot be trusted, it stops.** When both devices returned the same wrong
-answer, the installer [refused the update](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L20-L25). When the repair itself came back wrong,
-it [stopped as well](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L41-L46). Both times the previous image kept [its original digest](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L4).
+Then a [test hook flipped one bit](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L322) in device B’s answer for chunk 105. The installer used an independent software calculation and the authenticated digest to identify B as faulty. It isolated B and required a fresh, matching reply from A. [The decision in tools/vcota2.c](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tools/vcota2.c#L342-L365) shows exactly when it refuses a repair.
 
-### Two layers
+In [evidence/resilience-recheck.log](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L218-L221), the [starting PID](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L116) is still visible at the end of the run.
 
-The driver and its qcrypto plugin serve unchanged qcrypto applications that use AES-CBC or
-AES-ECB and are routed to the device in `qcrypto.conf`; after a driver restart they reconnect and
-retry, but cannot tell a wrong answer from the device. The checks above belong to the update
-installer, which opens two driver paths through native QNX IPC and verifies every chunk against
-an authenticated digest.
+```text
+VERIFIED pid=1163276 chunks=129 dual=105 recoveries=100 repairs=1
+INSTALLED2 readback=verified bytes=4194304
+```
 
-### An urgent request and a background update on one driver
+Compare the [source](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L5) and [installed image](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L337) SHA-256 values.
 
-On a shared vehicle computer, an urgent request and a background update can reach the same
-driver. Through QNX message passing the driver thread takes the caller's priority: in a separate
-test it ran at [priority 30 for a priority-30 caller and 7 for a priority-7 caller](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/checked-pair.log#L119-L120)
-(also on x86, [scene 5](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/demo-run.log#L92-L93)). This shows the inheritance, not a
-deadline guarantee: a request the device is already processing still has to finish first.
+### What developers can use
 
-### Is a second device worth using?
+I found no public virtio-crypto driver for QNX OS 8.0 (checked 10 Dec 2026). Vehicle software teams can connect existing qcrypto applications to a virtual crypto device through [qcrypto.conf](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/demo-run.log#L42-L54). The driver supports x86-64 PCI and Arm virtio-mmio. I tested AES-CBC in QEMU. The plugin ([plugin/qcrypto_vcrypto.c](https://github.com/flip18731/qnx-virtio-crypto/blob/main/plugin/qcrypto_vcrypto.c#L152-L159)) can reconnect and retry after a restart. Detecting silent errors requires the checked installer’s additional verification.
 
-I tested four policies against the same package in nine scenarios, a healthy baseline and eight
-faults. No policy installed a wrong image. Adaptive standby completed eight, asking both devices
-every time completed seven but exposed a faulty spare earlier. In the healthy run adaptive issued
-33 cipher requests and dual 66; these count requests, not elapsed time. I designed adaptive after
-seeing the earlier results.
+A background updater can share a driver with higher-priority callers. In a separate QNX test, the driver thread ran at priority 30 for a priority-30 caller and 7 for a priority-7 caller. I measured this [before](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/checked-pair.log#L118-L120) and [after](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/checked-pair.log#L165-L167) a [6 MiB installation and driver switch with 250 successful round trips](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/checked-pair.log#L122-L151). Deadline guarantees remain untested.
 
-A second use case: two QNX guests act as two ECUs and authenticate speed and brake messages on
-their own devices. While both drivers were killed, the receiver [dropped a genuine 105 km/h
-reading it could not verify](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-run.log#L37-L66) instead of trusting it, and rejected
-all five test attacks.
+A separate demo uses two QNX guests as two ECUs that authenticate speed and brake messages on their own devices. While its crypto driver was offline, the receiver [dropped a genuine 105 km/h reading it could not verify](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-run.log#L37-L66) instead of trusting it.
 
-### Check the evidence
+### When is a second device worth using?
 
-1. [Recovery count, repair and readback](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L218-L221) · [the injected bit flip](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L322) · [all 100 recoveries](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L115-L221)
-2. [Failed repair: previous image kept](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log#L41-L46)
-3. [All 36 strategy outcomes](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/STRATEGY.md)
-4. Where QNX is in the code: [`resmgr_attach`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/main.c#L898), [the cipher reply with `MsgReplyv`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/main.c#L527-L560), [the interrupt thread](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/vcrypto_hw.c#L113), [`procmgr_ability`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/main.c#L728-L735), [the startup self-test](https://github.com/flip18731/qnx-virtio-crypto/blob/main/driver/startup_test.c#L59), [the plugin's reconnect](https://github.com/flip18731/qnx-virtio-crypto/blob/main/plugin/qcrypto_vcrypto.c#L93), [the installer's recovery](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tools/vcota2.c#L153), [isolation and repair](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tools/vcota2.c#L304), [readback](https://github.com/flip18731/qnx-virtio-crypto/blob/main/tools/vcota2.c#L382)
-5. [Two ECUs](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-run.log), [1,000,000 fuzzed messages](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/fuzz-run.log), [the optional learned guard](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AI.md), [a step-by-step codelab](https://github.com/flip18731/qnx-virtio-crypto/blob/main/codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md)
+I used a **separate 1 MiB package** for [36 installations across four policies and nine scenarios](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/STRATEGY.md). Adaptive standby completed eight scenarios and dual completed seven. In the healthy case, adaptive issued 33 device requests and dual issued 66. Dual exposed a faulty spare earlier. I designed adaptive after seeing earlier results, so these counts describe the cases I tested.
 
-Run the first three checks from the repository root with Node.js 20 or later:
+### Verification and limits
+
+Both virtual devices used software cryptography in one QEMU process. I used random test data and injected faults with lab builds. Physical hardware and power-loss durability remain untested.
+
+From the repository root, Node.js 20 or later can check the recorded results.
 
 ```sh
 node tests/check-resilience.cjs evidence/resilience-recheck.log
 node tests/check-strategy.cjs
 ```
 
-These commands check recorded output. [Reproducing the guest experiment](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/RESILIENCE.md)
-needs QNX SDP 8.0 and QEMU. Both virtual devices use software cryptography in the same QEMU
-process, not a hardware accelerator. The image was random test data. Separate lab binaries
-injected the failures. Physical hardware and power-loss durability remain untested.
+[Reproducing the Arm experiment](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/RESILIENCE.md#reproduce-the-fault-experiment) requires QNX SDP 8.0 and QEMU.
 
-Claude and Codex assisted with development, review, test automation, documentation and demo
-preparation. The optional offline viewer includes an AI-generated instrument illustration.
+Claude and Codex assisted with development, review, test automation, documentation and demo preparation. The optional offline viewer includes an AI-generated instrument illustration. The [optional vcguard model](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AI.md) can tighten client limits. The installer makes its verification decisions using authenticated digests and software checks.
 
 ## Built with
 
-C, QNX SDP 8.0, QNX OS 8.0, qcrypto, libpci, resource manager framework, SLM, mkqnximage,
-QEMU, virtio-crypto, OpenSSL (software reference and test oracle), Node.js.
+C, QNX SDP 8.0, QNX OS 8.0, qcrypto, libpci, resource manager framework, SLM, mkqnximage, QEMU, virtio-crypto, OpenSSL, Node.js.
 
 ---
 
