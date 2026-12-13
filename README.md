@@ -25,10 +25,10 @@ and the flipped bit come from a test-only build of the driver; the update is ran
 
 | Layer | Who uses it | What happens when the driver or device fails |
 |---|---|---|
-| `devc-vcrypto` + qcrypto plugin | Any unchanged qcrypto application, routed by one line in `qcrypto.conf` | The application reconnects after a driver restart and retries. It cannot tell a wrong answer from the device. |
+| `devc-vcrypto` + qcrypto plugin | Unchanged qcrypto applications that use AES-CBC or AES-ECB and are routed to the device by one line in `qcrypto.conf` | The application reconnects after a driver restart and retries. It cannot tell a wrong answer from the device. |
 | Checked installer (`vcota install2`) | Update installation, built on the driver | Every block is checked against an authenticated checksum, a second device steps in, and nothing is published until the whole file is verified. |
 
-**Is a second device worth it?** I compared four strategies under nine faults. With the
+**Is a second device worth it?** I compared four strategies in nine scenarios (eight faults and a healthy baseline). With the
 checksums no strategy installed a wrong image; the second device buys availability. An adaptive
 standby completed 8 of 9 cases with single-device work in normal operation ([docs/STRATEGY.md](docs/STRATEGY.md)).
 
@@ -37,7 +37,7 @@ standby completed 8 of 9 cases with single-device work in normal operation ([doc
 | | What | Where | Time |
 |---|---|---|---|
 | 1 | The experiment above: 100 driver exits and one wrong answer in one update, same SHA-256 | [docs/RESILIENCE.md](docs/RESILIENCE.md); `node tests/check-resilience.cjs evidence/resilience-recheck.log` | 1 min |
-| 2 | Do you need two devices? Four strategies under nine faults: no wrong image installed by any; adaptive completed 8 of 9 cases with single-device work when healthy, dual 7 of 9 at twice the work | [docs/STRATEGY.md](docs/STRATEGY.md); `node tests/check-strategy.cjs` | 1 min |
+| 2 | Do you need two devices? Four strategies in nine scenarios (eight faults, one healthy baseline): no wrong image installed by any; adaptive completed 8 of 9 cases with single-device work when healthy, dual 7 of 9 at twice the work | [docs/STRATEGY.md](docs/STRATEGY.md); `node tests/check-strategy.cjs` | 1 min |
 | 3 | A device that is wrong from the start: a startup self-test refuses it before it registers | [docs/ADMISSION.md](docs/ADMISSION.md); `node tests/check-admission.cjs` | 1 min |
 | 4 | Two ECUs: attacks rejected while both drivers crash, scored against the sender's own record | [`evidence/ecu-run.log`](evidence/ecu-run.log), [below](#also-two-ecus-on-one-bus) | 1 min |
 | 5 | An unchanged qcrypto application installs an update while the driver is killed twice: same SHA-256, a tampered copy rejected | [`evidence/demo-run.log`](evidence/demo-run.log), scene 7 | 1 min |

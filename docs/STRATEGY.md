@@ -21,7 +21,7 @@ digest before it replaces the old image.
 | `adaptive` | Like standby, but if B also fails or answers wrongly, B is isolated and A gets one bounded recovery (wait up to 3 s for its restart); the chunk still has to match the digest. |
 | `dual` (default) | A and B compute every chunk. A disagreement is settled against an independent software reference, the wrong device is isolated, and the right one must produce a fresh answer. Both devices must be present. |
 
-## Nine fault cases, at different stages
+## Nine scenarios: a healthy baseline and eight faults at different stages
 
 One fresh Arm QNX 8.0 guest in QEMU with two virtio-crypto devices. The same sealed 1 MiB
 update (33 chunks including the padding block) is installed 36 times: nine cases × four

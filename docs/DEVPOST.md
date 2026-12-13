@@ -28,14 +28,14 @@ What is real and what is injected: QNX OS 8.0 runs in QEMU, and both crypto devi
 virtio-crypto devices backed by software crypto, not a hardware accelerator. The exits and the
 flipped bit come from a test-only build of the driver. The update is random test data.
 
-There are two layers. The driver and its qcrypto plugin give any unchanged qcrypto application
-the device; after a driver restart the application reconnects and retries, but it cannot tell a
-wrong answer from the device. The checked installer is built on top: every block is checked
+There are two layers. The driver and its qcrypto plugin serve unchanged qcrypto applications that
+use AES-CBC or AES-ECB and are routed to the device in qcrypto.conf. After a driver restart such
+an application reconnects and retries, but it cannot tell a wrong answer from the device. The checked installer is built on top: every block is checked
 against an authenticated checksum, a second device steps in, and nothing is published until the
 whole file is verified.
 
 Is a second device worth it? I [compared four strategies](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/STRATEGY.md)
-under nine faults at different stages. No strategy installed a wrong image. An adaptive standby
+in nine scenarios (eight faults at different stages and a healthy baseline). No strategy installed a wrong image. An adaptive standby
 (A first, B on failure, and back to a recovered A if B is wrong too) completed 8 of 9 cases with
 single-device work in normal operation; running both devices on every chunk completed 7 of 9 at
 twice the work, but is the only one that notices a faulty spare early. So with authenticated
@@ -250,7 +250,7 @@ ran in QEMU. The log checks, rendering and browser tests run on the host.
 
 - One installer process survived 100 driver exits and one wrong device answer in a single 4 MiB
   update; the installed image matched the source.
-- Four recovery strategies compared under nine faults, each checked by an offline script.
+- Four recovery strategies compared in nine scenarios (eight faults, one healthy baseline), each checked by an offline script.
 - A complete path from an unchanged qcrypto application to a virtual crypto device on QNX 8.0,
   on two architectures.
 - A 6 MiB installation recovered across two driver stops using two virtual devices.
