@@ -7,38 +7,48 @@ form are at the end of this file.
 
 ## Tagline (one line)
 
-A virtio-crypto driver for QNX 8.0 virtual machines. Two genuine messages said 105 km/h: why did my receiver drop one?
+A virtio-crypto driver for QNX 8.0 VMs. I made it exit 100 times during one update and a second device lie once: the install still matched byte for byte.
 
 ## What happened
 
-The receiver verified the first reading at counter 32. At counter 84, I kept its crypto driver
-offline. The receiver discarded a genuine reading because it could no longer verify it.
-I checked those decisions against the sender's own record. In each of three runs the receiver
-accepted 299 of 300 genuine messages and rejected all five test attacks. Only the first run
-lost that particular speed message. The other two dropped a brake message.
-After tightening the scorer, I [ran the pair again](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-recheck.log).
-The result was again 299 accepted, one dropped and all five test attacks rejected.
+During one update I made my crypto driver exit 100 times. Then I made a second crypto device
+return a wrong result while reporting success. The installed image still matched the source,
+byte for byte.
 
-An installer can wait. In a separate Arm guest I first interrupted an update without a restart.
-The installer removed its partial file and the previous 1 MiB installation retained its digest.
-I retried the same update with two virtual devices behind one QNX resource manager path.
-I stopped the driver twice. My supervisor switched devices A → B → A. The same installer
-finished and all 6 MiB matched the source.
+The setup: one QNX 8.0 Arm guest in QEMU with two virtio-crypto devices, and one installer process
+decrypting a 4 MiB update. The driver for device A exited 100 times. Each time a new driver
+started, and the same installer process (its PID never changed) reconnected and repeated only the
+interrupted block. Then device B returned block 105 with one flipped bit and a success status.
+The installer compared the block with its authenticated checksum, isolated B and had A compute
+the block again. It read the whole staged file back before replacing the old image. The final
+SHA-256 equals the source ([guest log](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/resilience-recheck.log),
+[how it works](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/RESILIENCE.md)).
 
-What if the device itself is wrong? A startup self-test refuses a device with one flipped bit
-before it registers. A dual-device installer survived 100 driver exits in one update and caught
-a wrong answer that was reported as success. Then I asked whether two devices are worth it and
-[compared four strategies](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/STRATEGY.md)
+What is real and what is injected: QNX OS 8.0 runs in QEMU, and both crypto devices are QEMU's
+virtio-crypto devices backed by software crypto, not a hardware accelerator. The exits and the
+flipped bit come from a test-only build of the driver. The update is random test data.
+
+There are two layers. The driver and its qcrypto plugin give any unchanged qcrypto application
+the device; after a driver restart the application reconnects and retries, but it cannot tell a
+wrong answer from the device. The checked installer is built on top: every block is checked
+against an authenticated checksum, a second device steps in, and nothing is published until the
+whole file is verified.
+
+Is a second device worth it? I [compared four strategies](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/STRATEGY.md)
 under nine faults at different stages. No strategy installed a wrong image. An adaptive standby
 (A first, B on failure, and back to a recovered A if B is wrong too) completed 8 of 9 cases with
 single-device work in normal operation; running both devices on every chunk completed 7 of 9 at
 twice the work, but is the only one that notices a faulty spare early. So with authenticated
-checksums, the second device buys availability, not correctness.
+checksums, the second device buys availability, not correctness. A startup self-test also
+refuses a device with one flipped bit before it registers.
 
-The [three byte counters](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/PAIR.md)
-add up to 6,291,472 bytes, exactly the ciphertext length including padding. A separate
-test switched devices while an installer and a second client both used vcrypto.
-The installation matched its input and the client completed 250 round trips without an error.
+A second example: two QNX guests act as two ECUs and exchange authenticated speed and brake
+messages. Two genuine messages said 105 km/h. The receiver verified the first at counter 32. At
+counter 84 its crypto driver was offline, so it discarded a reading it could not verify instead
+of trusting it. Scored against the sender's own record, in each of three runs it accepted 299 of
+300 genuine messages and rejected all five test attacks
+([receiver log](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-run.log),
+[re-check](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-recheck.log)).
 
 ## The problem
 
@@ -155,7 +165,8 @@ Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers re
 
 - **Consolidated vehicle computers.** QNX guests need crypto for OTA updates (UN R156 asks that
   the authenticity and integrity of updates be protected), for message authentication such as SecOC and for TLS. A standard
-  virtio device lets them use the host's engine without hypervisor-specific code. Today the
+  virtio device lets them use the host's engine without hypervisor-specific code (in these tests the
+  engine is QEMU's software backend). Today the
   driver offers AES-CBC. That is enough for SecOC-style message authentication: scene 10 builds
   AES-CMAC from it in the client. TLS needs AES-GCM, which is next on the roadmap.
 - **Crash isolation.** A fault in the crypto driver costs one process restart, not an ECU
@@ -237,6 +248,9 @@ ran in QEMU. The log checks, rendering and browser tests run on the host.
 
 ## Accomplishments
 
+- One installer process survived 100 driver exits and one wrong device answer in a single 4 MiB
+  update; the installed image matched the source.
+- Four recovery strategies compared under nine faults, each checked by an offline script.
 - A complete path from an unchanged qcrypto application to a virtual crypto device on QNX 8.0,
   on two architectures.
 - A 6 MiB installation recovered across two driver stops using two virtual devices.
@@ -279,9 +293,12 @@ on-device machine learning (autoencoder, Mahalanobis), QEMU, virtio-crypto, Open
   Enter the URL of that pull request in the Best Codelab/Tutorial field. The same file is in this
   repository: codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md. Best use of
   QNX-specific Technologies needs no extra field.
-- Use the 1 minute 50 second English cut of The missing 105. The serial excerpt preserves
-  the order and pacing of the Arm guest output. Other sections are annotated log excerpts.
-- Lead the gallery with the two 105 km/h records, then show the three device addresses and counters.
+- Video: the current 1 minute 50 second cut, The missing 105, opens with the ECU story. The text
+  now opens with the 100-exit experiment. Either re-cut the opening to match (the 100 exits, the
+  flipped block 105, the matching SHA-256), or keep the film and accept that it starts with the
+  second example. The serial excerpt preserves the order and pacing of the Arm guest output.
+- Lead the gallery with the stress result (installer PID, 100 recoveries, ISOLATE/REPAIR of block
+  105, the two equal SHA-256 lines), then the strategy table, then the two 105 km/h records.
 - Timing: only measurements of this driver (`evidence/bench-run.log`), never of QNX itself
   and no comparison with QNX's software crypto (licence s. 4.6(i); the organisers' forum answer:
   https://qnx.devpost.com/forum_topics/45882-can-hackathon-entries-publish-latency-measurements-made-on-qnx-8-0).

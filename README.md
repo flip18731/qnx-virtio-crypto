@@ -4,9 +4,52 @@
 
 **QNX Global Hackathon 2026 · Category: Low-level Software · Licence: Apache-2.0**
 
-**In one sentence:** QNX guests on a shared vehicle computer get the host's crypto engine through
-the standard virtio-crypto device, with no application changes, and a crash of the crypto
-driver costs a restart: in every recorded run no wrong result was accepted.
+**I made the crypto driver exit 100 times during one update. Then I made a second crypto
+device return a wrong result while reporting success. The installed image still matched the
+source, byte for byte.**
+
+In one QNX 8.0 Arm guest with two virtio-crypto devices, one installer process (the same PID from
+start to end) decrypted a 4 MiB update. The driver for device A exited 100 times; each time a new
+driver started, and the installer reconnected and repeated only the interrupted block. Device B
+then returned block 105 with one flipped bit and a success status. The installer compared it with
+the authenticated checksum for that block, isolated B, had A compute the block again, read the
+staged file back and only then replaced the old image. Final SHA-256 = source SHA-256.
+[Guest log](evidence/resilience-recheck.log#L337) · [How it works](docs/RESILIENCE.md) ·
+check the log offline: `node tests/check-resilience.cjs evidence/resilience-recheck.log`
+
+**What is real and what is injected.** QNX OS 8.0 runs in QEMU. The two crypto devices are QEMU's
+virtio-crypto devices, backed by software crypto in QEMU, not a hardware accelerator. The 100 exits
+and the flipped bit come from a test-only build of the driver; the update is random test data.
+
+**Two layers.** The driver is the product; the checked installer shows what can be built on it.
+
+| Layer | Who uses it | What happens when the driver or device fails |
+|---|---|---|
+| `devc-vcrypto` + qcrypto plugin | Any unchanged qcrypto application, routed by one line in `qcrypto.conf` | The application reconnects after a driver restart and retries. It cannot tell a wrong answer from the device. |
+| Checked installer (`vcota install2`) | Update installation, built on the driver | Every block is checked against an authenticated checksum, a second device steps in, and nothing is published until the whole file is verified. |
+
+**Is a second device worth it?** I compared four strategies under nine faults. With the
+checksums no strategy installed a wrong image; the second device buys availability. An adaptive
+standby completed 8 of 9 cases with single-device work in normal operation ([docs/STRATEGY.md](docs/STRATEGY.md)).
+
+**Check it in 8 minutes**
+
+| | What | Where | Time |
+|---|---|---|---|
+| 1 | The experiment above: 100 driver exits and one wrong answer in one update, same SHA-256 | [docs/RESILIENCE.md](docs/RESILIENCE.md); `node tests/check-resilience.cjs evidence/resilience-recheck.log` | 1 min |
+| 2 | Do you need two devices? Four strategies under nine faults: no wrong image installed by any; adaptive completed 8 of 9 cases with single-device work when healthy, dual 7 of 9 at twice the work | [docs/STRATEGY.md](docs/STRATEGY.md); `node tests/check-strategy.cjs` | 1 min |
+| 3 | A device that is wrong from the start: a startup self-test refuses it before it registers | [docs/ADMISSION.md](docs/ADMISSION.md); `node tests/check-admission.cjs` | 1 min |
+| 4 | Two ECUs: attacks rejected while both drivers crash, scored against the sender's own record | [`evidence/ecu-run.log`](evidence/ecu-run.log), [below](#also-two-ecus-on-one-bus) | 1 min |
+| 5 | An unchanged qcrypto application installs an update while the driver is killed twice: same SHA-256, a tampered copy rejected | [`evidence/demo-run.log`](evidence/demo-run.log), scene 7 | 1 min |
+| 6 | Two virtual devices behind one `/dev/vcrypto`: the supervisor switches A → B → A during a 6 MiB update, the byte counters add up to the ciphertext | [docs/PAIR.md](docs/PAIR.md); `node tests/check-pair.cjs` | 1 min |
+| 7 | 1,000,000 hostile messages: 0 crashes, 0 hangs, 0 leaked device sessions | [`evidence/fuzz-run.log`](evidence/fuzz-run.log) | 30 s |
+| 8 | The code behind it: interrupt thread, reconnect after a restart, the block check | [Code tour](#code-tour) | 1 min |
+| 9 | What is not tested | [Limitations](#limitations) | 30 s |
+
+The `node tests/check-*.cjs` scripts need only Node.js 20+, no QNX SDK. They check that the saved
+logs are complete and consistent; re-running the experiments needs QNX and QEMU.
+
+### Also: two ECUs on one bus
 
 **Two genuine messages said 105 km/h. Why did the receiver drop one?** At counter 32 the
 receiver verified the speed. At counter 84 its crypto driver was offline, so it discarded a
@@ -19,22 +62,6 @@ AI-generated illustration; every value on it comes from the QNX logs).
 <p align="center"><sub>Scene 10: two QNX 8.0 guests in QEMU act as two ECUs. Each frame is authenticated with
 AES-CMAC on each guest's own virtio-crypto device. Real output (excerpt, lines unchanged) from
 <a href="evidence/ecu-run.log">evidence/ecu-run.log</a>.</sub></p>
-
-**Check it in 7 minutes**
-
-| | What | Where | Time |
-|---|---|---|---|
-| 1 | Two ECUs: attacks rejected while both drivers crash, scored against the sender's own record | [`evidence/ecu-run.log`](evidence/ecu-run.log) | 1 min |
-| 2 | An OTA update installed while the driver is killed twice: same SHA-256, a tampered copy rejected | [`evidence/demo-run.log`](evidence/demo-run.log), scene 7 | 1 min |
-| 3 | Two virtual devices behind one `/dev/vcrypto`: the driver is stopped twice during a 6 MiB update, the supervisor switches A → B → A, the byte counters add up to the ciphertext | [docs/PAIR.md](docs/PAIR.md); check offline with `node tests/check-pair.cjs` | 1 min |
-| 4 | A device that answers wrongly: a startup self-test refuses a device with one flipped bit; a dual-device installer catches a wrong answer reported as success | [docs/ADMISSION.md](docs/ADMISSION.md), [docs/RESILIENCE.md](docs/RESILIENCE.md); `node tests/check-admission.cjs`, `node tests/check-resilience.cjs` | 1 min |
-| 5 | Do you need two devices? Four strategies (one device, standby, adaptive standby, two devices) under nine faults at different stages: no wrong image installed by any; adaptive completed 8 of 9 cases with single-device work when healthy, dual 7 of 9 at twice the work | [docs/STRATEGY.md](docs/STRATEGY.md); `node tests/check-strategy.cjs` | 1 min |
-| 6 | 1,000,000 hostile messages: 0 crashes, 0 hangs, 0 leaked device sessions | [`evidence/fuzz-run.log`](evidence/fuzz-run.log) | 30 s |
-| 7 | The code behind it: interrupt thread, reconnect after a restart, the frame check | [Code tour](#code-tour) | 1 min |
-| 8 | What is not tested | [Limitations](#limitations) | 30 s |
-
-The `node tests/check-*.cjs` scripts need only Node.js 20+, no QNX SDK. They check that the saved
-logs are complete and consistent; re-running the experiments needs QNX and QEMU.
 
 **The problem.** Cars now run several operating systems as virtual machines on one chip. The
 crypto engine belongs to the host, but the guests need it too: for signed and encrypted
@@ -154,7 +181,7 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
 |---|---|
 | **Technological implementation** | <ul><li>A complete driver: virtio 1.x modern PCI and virtio-mmio transports, split virtqueues, DMA bounce buffer, interrupt thread, session management, start-up reclaim after a crash.</li><li>A qcrypto plugin with transparent reconnect.</li><li>86 adversarial checks and a 1 000 000-message fuzzer with an OpenSSL oracle.</li><li>Evidence: [`evidence/`](evidence/), [code tour](#code-tour).</li></ul> |
 | **Design** | <ul><li>For the integrator: one config line, a plain-text status page (`cat /dev/vcrypto`), an SLM configuration and a `mkqnximage` option.</li><li>A strict process boundary: the plugin and the driver share no memory, only messages. Clients are untrusted.</li><li>Failure behaviour is written down with the test or review that covers it ([docs/SAFETY.md](docs/SAFETY.md)).</li></ul> |
-| **Potential impact** | See [Why it matters](#why-it-matters). In short: QNX guests in consolidated vehicle computers and in virtualised development and CI can use the host's crypto engine through a standard device, with no application changes. A driver crash does not take the system down. Scene 10 shows it as a use case: two ECUs exchange authenticated frames, attacks are rejected, and both drivers are killed without a wrong verdict. |
+| **Potential impact** | See [Why it matters](#why-it-matters). In short: QNX guests in consolidated vehicle computers and in virtualised development and CI can use the host's crypto engine through a standard device, with no application changes (in these tests the engine is QEMU's software backend). A driver crash does not take the system down. Scene 10 shows it as a use case: two ECUs exchange authenticated frames, attacks are rejected, and both drivers are killed without a wrong verdict. |
 | **Innovation & AI creativity** | <ul><li>I found no public virtio-crypto driver for QNX (checked 10 Dec 2026).</li><li>An optional learned guard, `vcguard`, trained *on the QNX target* in plain C from normal traffic only. It can only *tighten* a misbehaving client's limits, through the driver; its model is sealed with the project's OTA tool and installed through the device it protects. Its limits are measured and published ([docs/AI.md](docs/AI.md)).</li></ul> |
 
 ## Why it matters
