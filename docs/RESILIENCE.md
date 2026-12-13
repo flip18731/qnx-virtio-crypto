@@ -22,7 +22,7 @@ The [checker](../tests/check-resilience.cjs) requires matching source and output
 |---|---:|---:|---:|---:|---:|
 | First | 100/100 | 58.432 ms | 96.381 ms | 117.795 ms | 143.884 ms |
 | Second | 100/100 | 59.386 ms | 111.418 ms | 145.295 ms | 150.712 ms |
-| [Re-check](../evidence/resilience-recheck.log), installer with the [strategy option](STRATEGY.md) | 100/100 | 101.491 ms | 155.141 ms | 163.326 ms | 197.068 ms |
+| [Re-check](../evidence/resilience-recheck.log), installer with the four [strategies](STRATEGY.md), default dual | 100/100 | 97.676 ms | 144.437 ms | 172.070 ms | 184.252 ms |
 
 Each interval starts when the installer sees an error from a cipher request. It ends after reconnecting to the same device address, recreating the session, replaying the chunk and matching its authenticated digest. It includes the request on B if A failed first. It excludes time before the IPC error and the later file commit. The installer records guest monotonic microseconds. The median averages the two central samples. Percentiles use nearest rank. Host load, the 10 ms retry sleep and scheduling affect the results. They describe this test harness in emulation and establish no deadline guarantee.
 

@@ -223,11 +223,14 @@ done:
 
 /* Strategy "standby": A computes, B is asked only when A fails or its answer
  * does not match the authenticated chunk digest. No waiting for A to restart. */
-static int restore_standby(FILE *stage, const byte *pkg, size_t len, const byte *key)
+/* Strategy "adaptive": standby, but when B also fails or answers wrongly, B is
+ * isolated and A gets one bounded recovery (wait for its restart, up to 3 s);
+ * the chunk is accepted only if it matches the authenticated digest. */
+static int restore_standby(FILE *stage, const byte *pkg, size_t len, const byte *key, int adaptive)
 {
     lane dev[2] = {{.path="/dev/vcrypto-a",.fd=-1}, {.path="/dev/vcrypto-b",.fd=-1}};
     byte answer[UNIT];
-    unsigned takeovers = 0, isolations = 0;
+    unsigned takeovers = 0, isolations = 0, recoveries = 0;
     int ok = 0, a_up = 1;
     if (!connect_lane(&dev[0],key) || !connect_lane(&dev[1],key) ||
         dev[0].id.bus != dev[1].id.bus || dev[0].id.address == dev[1].id.address) {
@@ -251,17 +254,32 @@ static int restore_standby(FILE *stage, const byte *pkg, size_t len, const byte 
         }
         if (!good) {
             takeovers++;
-            if (dev[1].isolated || request(&dev[1],iv,data+off,n,answer) != EOK) {
-                printf("REFUSE device=B chunk=%u\n",chunk); goto done;
+            int rb = dev[1].isolated ? EIO : request(&dev[1],iv,data+off,n,answer);
+            if (!rb && verified(answer,n,want)) good = 1;
+            else if (!adaptive) {
+                if (rb) printf("REFUSE device=B chunk=%u\n",chunk);
+                else printf("REFUSE chunk=%u digest mismatch on both devices\n",chunk);
+                goto done;
+            } else {
+                if (!dev[1].isolated) {
+                    dev[1].isolated = 1; drop(&dev[1]); isolations++;
+                    printf("ISOLATE lane=B chunk=%u reason=%s\n",chunk, rb ? "error" : "digest");
+                }
+                if (dev[0].isolated ||
+                    !recover(&dev[0],EIO,0,key,iv,data+off,n,answer,want,chunk,&recoveries)) {
+                    printf("REFUSE chunk=%u no device produced a verified answer\n",chunk); goto done;
+                }
+                a_up = 1;
             }
-            if (!verified(answer,n,want)) { printf("REFUSE chunk=%u digest mismatch on both devices\n",chunk); goto done; }
         }
         if (!put(stage,answer,n,off,len,body)) goto done;
     }
-    printf("VERIFIED pid=%d chunks=%zu takeovers=%u isolations=%u\n",(int)getpid(),chunks(len),takeovers,isolations);
+    if (adaptive) printf("VERIFIED pid=%d chunks=%zu takeovers=%u isolations=%u recoveries=%u\n",
+                         (int)getpid(),chunks(len),takeovers,isolations,recoveries);
+    else printf("VERIFIED pid=%d chunks=%zu takeovers=%u isolations=%u\n",(int)getpid(),chunks(len),takeovers,isolations);
     ok = 1;
 done:
-    cost("standby",dev);
+    cost(adaptive ? "adaptive" : "standby",dev);
     drop(&dev[0]);
     drop(&dev[1]);
     OPENSSL_cleanse(answer, sizeof(answer));
@@ -271,14 +289,15 @@ done:
 static int restore_dual(FILE *stage, const byte *pkg, size_t len, const byte *key);
 
 /* VCOTA2_STRATEGY selects how device answers are obtained: dual (default,
- * both devices compute every chunk), standby or single. See docs/STRATEGY.md. */
+ * both devices compute every chunk), standby, adaptive or single. See docs/STRATEGY.md. */
 static int restore(FILE *stage, const byte *pkg, size_t len, const byte *key)
 {
     const char *s = getenv("VCOTA2_STRATEGY");
     if (!s || !strcmp(s,"dual")) return restore_dual(stage,pkg,len,key);
-    if (!strcmp(s,"standby")) return restore_standby(stage,pkg,len,key);
+    if (!strcmp(s,"standby")) return restore_standby(stage,pkg,len,key,0);
+    if (!strcmp(s,"adaptive")) return restore_standby(stage,pkg,len,key,1);
     if (!strcmp(s,"single")) return restore_single(stage,pkg,len,key);
-    puts("REFUSE VCOTA2_STRATEGY must be dual, standby or single");
+    puts("REFUSE VCOTA2_STRATEGY must be dual, standby, adaptive or single");
     return 0;
 }
 

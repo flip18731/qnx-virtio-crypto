@@ -28,12 +28,12 @@ finished and all 6 MiB matched the source.
 What if the device itself is wrong? A startup self-test refuses a device with one flipped bit
 before it registers. A dual-device installer survived 100 driver exits in one update and caught
 a wrong answer that was reported as success. Then I asked whether two devices are worth it and
-[compared one device, a standby device and two devices](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/STRATEGY.md)
-under eight faults at different stages. No strategy installed a wrong image. Dual completed 7 of
-8 cases, single and standby 6 of 8 each. Standby needed about 40 % fewer device requests than dual
-in the cases both completed, but it refused the update when the spare was silently faulty and the
-main device then failed. So with authenticated checksums, the second device buys availability,
-not correctness.
+[compared four strategies](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/STRATEGY.md)
+under nine faults at different stages. No strategy installed a wrong image. An adaptive standby
+(A first, B on failure, and back to a recovered A if B is wrong too) completed 8 of 9 cases with
+single-device work in normal operation; running both devices on every chunk completed 7 of 9 at
+twice the work, but is the only one that notices a faulty spare early. So with authenticated
+checksums, the second device buys availability, not correctness.
 
 The [three byte counters](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/PAIR.md)
 add up to 6,291,472 bytes, exactly the ciphertext length including padding. A separate

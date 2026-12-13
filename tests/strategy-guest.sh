@@ -1,8 +1,8 @@
 #!/bin/ksh
 # SPDX-License-Identifier: Apache-2.0
 # Only run in a disposable two-device Arm guest under demo-pair.cjs --strategy.
-# The same sealed 1 MiB update is installed under eight fault cases with each of
-# three strategies (VCOTA2_STRATEGY = single, standby, dual). Cost is counted in
+# The same sealed 1 MiB update is installed under nine fault cases with each of
+# four strategies (VCOTA2_STRATEGY = single, standby, adaptive, dual). Cost is counted in
 # device requests, never in time.
 set -u
 fail() { echo "STRATEGY FAIL $*"; exit 1; }
@@ -39,7 +39,10 @@ ready() {
 # A faulty instance on device A; if it exits (status 77), a regular driver takes its place,
 # the way a supervisor would restart it.
 start_a() {
-    if [ "$1" = regular ]; then
+    if [ "$1" = gone ]; then
+        # A's driver exits before request 2 and is NOT restarted: device A is gone.
+        VC_LAB_CASE=ota-exit-at VC_LAB_INDEX=2 /proc/boot/vc-fault $OPTS -i 0 -p /dev/vcrypto-a >>trace 2>&1 &
+    elif [ "$1" = regular ]; then
         /tmp/vc/devc-vcrypto $OPTS -i 0 -p /dev/vcrypto-a >>trace 2>&1 &
     else
         ( VC_LAB_CASE="$1" VC_LAB_INDEX="${2:-2}" /proc/boot/vc-fault $OPTS -i 0 -p /dev/vcrypto-a
@@ -63,7 +66,7 @@ want=$(vcota sha256 source.img) || fail digest
 want=${want%% *}
 vcota seal2 demo.keys source.img update.bin >/dev/null || fail seal
 echo "SOURCE $want"
-for fault in healthy exit-before exit-after error-status wrong-a wrong-b wrong-both latent-spare; do
+for fault in healthy exit-before exit-after error-status wrong-a wrong-b wrong-both latent-spare a-gone; do
     ia=2
     case $fault in
         healthy)      fa=regular;         fb=regular ;;
@@ -74,8 +77,12 @@ for fault in healthy exit-before exit-after error-status wrong-a wrong-b wrong-b
         wrong-b)      fa=regular;         fb=ota-flip ;;
         wrong-both)   fa=ota-flip;        fb=ota-flip ;;
         latent-spare) fa=ota-exit-at;     fb=ota-flip-all; ia=5 ;;
+        a-gone)       fa=gone;            fb=regular ;;
     esac
-    for strategy in single standby dual; do
+    for strategy in single standby adaptive dual; do
+        # latent-spare: A must fail at the same chunk (5) in every strategy. dual spends
+        # one extra request on A to repair chunk 1, so its fault index is one higher.
+        if [ "$fault" = latent-spare ] && [ "$strategy" = dual ]; then ia=6; fi
         : > trace
         start_a "$fa" "$ia"
         start_b "$fb"

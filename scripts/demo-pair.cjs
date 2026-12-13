@@ -116,7 +116,7 @@ server.listen(0, '127.0.0.1', () => {
     {windowsHide:true,stdio:['ignore','ignore','inherit']});
   vm.on('error', finish);
   vm.on('exit', code => finish('Emulator stopped early with status '+code));
-  const limit = strategy ? 900 : 240;
+  const limit = strategy ? 1500 : 240;
   timer = setTimeout(() => finish('Guest did not finish in '+limit+' seconds'), limit*1000);
 });
 process.on('SIGINT', () => finish('Interrupted'));
