@@ -29,9 +29,11 @@ What if the device itself is wrong? A startup self-test refuses a device with on
 before it registers. A dual-device installer survived 100 driver exits in one update and caught
 a wrong answer that was reported as success. Then I asked whether two devices are worth it and
 [compared one device, a standby device and two devices](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/STRATEGY.md)
-under eight faults at different stages. No strategy installed a wrong image. Standby needs less
-device work (half when healthy, 44 % less across all cases), but when the spare was silently
-faulty and the main device then failed, standby had to refuse the update and only dual completed it.
+under eight faults at different stages. No strategy installed a wrong image. Dual completed 7 of
+8 cases, single and standby 6 of 8 each. Standby needed about 40 % fewer device requests than dual
+in the cases both completed, but it refused the update when the spare was silently faulty and the
+main device then failed. So with authenticated checksums, the second device buys availability,
+not correctness.
 
 The [three byte counters](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/PAIR.md)
 add up to 6,291,472 bytes, exactly the ciphertext length including padding. A separate

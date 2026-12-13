@@ -59,26 +59,31 @@ A copy of the log with all fault and reaction lines removed is rejected.
 | wrong-b | installed, 33 (B never used) | installed, 33 (B never used) | installed, 36 (B isolated) |
 | wrong-both | refused, previous image kept | refused, previous image kept | refused, previous image kept |
 | latent-spare | installed, 34 (waits for A's restart) | **refused**, previous image kept | installed, 36 (B isolated in chunk 1) |
-| **total requests** | 206 | 212 | 379 |
+| **installed** | **6 of 8** | **6 of 8** | **7 of 8** |
+| total requests | 206 | 212 | 379 |
 
 No strategy installed a wrong image in any of the 24 installs: the authenticated chunk
 digests catch every wrong answer. The strategies differ in **availability** and **work**:
 
-- **One device** stays correct, but one wrong answer from it stops the update.
-- **Standby** gives the devices half the work of dual when nothing goes wrong (33 vs 66
-  requests) and 44 % less across all eight cases (212 vs 379). It completed seven of the
-  eight cases that dual completed.
-- **Dual** costs about twice the device work. What it buys is shown by `latent-spare`:
-  dual found the faulty B in the first chunk while A was healthy, kept using A, and
-  survived A's later restart. Standby never asked B until A failed, then found B wrong
-  too and had to refuse. In `wrong-b` the same latent fault went unnoticed by standby.
+- **Dual** completed the most cases, 7 of 8. Only `wrong-both` stopped it, as it stops all three.
+- **Single** and **standby** completed 6 of 8 each, but fail in different cases. Single
+  stops when its one device answers wrongly (`wrong-a`). Standby stops in `latent-spare`:
+  it never asked B until A failed, then found B wrong too. Single completed that case by
+  waiting for A's restart; the standby installer as built does not fall back to waiting for A
+  once B has failed. A standby that does would probably complete it as well; that is not
+  built or tested here.
+- **Work.** When nothing goes wrong, standby needs half the device requests of dual (33 vs 66).
+  Across the six cases that both completed, it needs 40.4 % fewer (202 vs 339). The total over
+  all eight cases (212 vs 379, 44 % fewer) flatters standby, because it stops early in
+  `latent-spare`. Request counts measure device work, not install time.
+- **What dual buys** is early detection: in `wrong-b` and `latent-spare` it found the faulty B
+  in its first answers while A was healthy. Standby never noticed B in `wrong-b`.
 
 **Conclusion.** With authenticated chunk digests, a second device is not needed for
-correctness; it is needed for availability. A standby device is the cheaper choice as long
-as the spare is known to be good. Dual execution is the choice when a latent fault in the
-spare must be found before the spare is needed. Checking the standby device every Nth chunk
-might be a middle ground; that is not built or tested here. The installer's default stays
-`dual`, which is also what the [100-restart experiment](RESILIENCE.md) used.
+correctness; it is needed for availability. In these eight cases dual gave the highest
+availability for about twice the device work of a single device. Standby saves work but, as
+built, depends on the spare being good. The installer's default stays `dual`, which is
+also what the [100-restart experiment](RESILIENCE.md) used.
 
 ## Limits
 

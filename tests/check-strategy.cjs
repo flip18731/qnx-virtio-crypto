@@ -58,6 +58,24 @@ const EVENTS = {
     dual:    ['ISOLATE lane=B chunk=1 reference=verified', 'REPAIR lane=A chunk=1 bytes=32768', 'RECOVER lane=' + A + ' chunk=4', ok,
               'LAB flip-all request=1 status=0', 'LAB exit before device request=5'] },
 };
+// Device requests per install as [A, B]. single and dual are deterministic. For
+// standby only the total is fixed: how soon A is used again after its restart depends
+// on timing, so the split between A and B may differ in a rerun.
+const COST = {
+  'healthy':      { single: [33, 0], standby: 33, dual: [33, 33] },
+  'exit-before':  { single: [34, 0], standby: 34, dual: [34, 33] },
+  'exit-after':   { single: [34, 0], standby: 34, dual: [34, 33] },
+  'error-status': { single: [34, 0], standby: 34, dual: [34, 33] },
+  'wrong-a':      { single: [2, 0],  standby: 34, dual: [2, 34] },
+  'wrong-b':      { single: [33, 0], standby: 33, dual: [34, 2] },
+  'wrong-both':   { single: [2, 0],  standby: 4,  dual: [2, 2] },
+  'latent-spare': { single: [34, 0], standby: 6,  dual: [35, 1] },
+};
+// Every request carries one 32 KiB chunk, except the final padding chunk of 16 bytes.
+const bytesFit = (req, bytes) => {
+  for (let k = 0; k <= req; k++) if ((req - k) * 32768 + k * 16 === bytes) return true;
+  return false;
+};
 const EVENT = /^(LAB|TAKEOVER|ISOLATE|REPAIR|RECOVER|REFUSE|VERIFIED)\b/;
 const norm = l => l.startsWith('VERIFIED') ? ok
   : l.replace(/ pid=\d+/g, '').replace(/ us=\d+$/, '');
@@ -75,7 +93,7 @@ function check(text) {
     let m;
     if (EVENT.test(l)) events.push(norm(l));
     if ((m = l.match(/^COST strategy=(\w+) requests_a=(\d+) requests_b=(\d+) bytes_a=(\d+) bytes_b=(\d+)$/)))
-      cost = { s: m[1], a: +m[2], b: +m[3] };
+      cost = { s: m[1], a: +m[2], b: +m[3], ba: +m[4], bb: +m[5] };
     if ((m = l.match(/^RESULT fault=([\w-]+) strategy=(\w+) outcome=(installed|refused) image=(matches-source|previous-kept)$/))) {
       const [, f, s, o, img] = m;
       if (!FAULTS.includes(f) || !STRATEGIES.includes(s)) throw Error('unknown case ' + l);
@@ -88,6 +106,10 @@ function check(text) {
         throw Error(`${f}/${s}: events ${JSON.stringify(events)}, expected ${JSON.stringify(want)}`);
       if ((o === 'installed') !== events.includes(ok)) throw Error('outcome without VERIFIED/REFUSE: ' + l);
       if ((f === 'wrong-b' && s !== 'dual') && cost.b !== 0) throw Error('B used in ' + l);
+      const c = COST[f][s];
+      if (Array.isArray(c) ? (cost.a !== c[0] || cost.b !== c[1]) : cost.a + cost.b !== c)
+        throw Error(`${f}/${s}: requests A=${cost.a} B=${cost.b}, expected ${JSON.stringify(c)}`);
+      if (!bytesFit(cost.a, cost.ba) || !bytesFit(cost.b, cost.bb)) throw Error(`${f}/${s}: byte counts do not fit the requests`);
       rows[f][s] = { outcome: o, requests: cost.a + cost.b, a: cost.a, b: cost.b };
       cost = null; n++; events = [];
     }
@@ -134,6 +156,10 @@ if (require.main === module) {
     t => t.replace(/^TAKEOVER .*\n/m, ''),
     t => t.replace(/^RECOVER .*\n/m, ''),
     t => t.replace(/^LAB lost .*\n/m, ''),
+    // costs: the other review's 35 -> 999 test, a moved request, altered bytes
+    t => t.replace(/requests_a=35 /, 'requests_a=999 '),
+    t => t.replace(/requests_a=34 requests_b=2 /, 'requests_a=33 requests_b=3 '),
+    t => t.replace(/bytes_b=65536/, 'bytes_b=65537'),
   ];
   for (const mut of muts) { const t = mut(text); if (t === text) continue; try { check(t); } catch { rejected++; } }
   console.log(`PASS ${FAULTS.length * STRATEGIES.length} results match the expected outcomes and fault events. ${rejected} altered transcripts rejected. This checks the saved text only.`);
