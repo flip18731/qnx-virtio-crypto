@@ -1,7 +1,7 @@
 #!/bin/ksh
 # SPDX-License-Identifier: Apache-2.0
 # Only run in a disposable two-device Arm guest under demo-pair.cjs --strategy.
-# The same sealed 1 MiB update is installed under seven fault cases with each of
+# The same sealed 1 MiB update is installed under eight fault cases with each of
 # three strategies (VCOTA2_STRATEGY = single, standby, dual). Cost is counted in
 # device requests, never in time.
 set -u
@@ -42,7 +42,7 @@ start_a() {
     if [ "$1" = regular ]; then
         /tmp/vc/devc-vcrypto $OPTS -i 0 -p /dev/vcrypto-a >>trace 2>&1 &
     else
-        ( VC_LAB_CASE="$1" VC_LAB_INDEX=2 /proc/boot/vc-fault $OPTS -i 0 -p /dev/vcrypto-a
+        ( VC_LAB_CASE="$1" VC_LAB_INDEX="${2:-2}" /proc/boot/vc-fault $OPTS -i 0 -p /dev/vcrypto-a
           /tmp/vc/devc-vcrypto $OPTS -i 0 -p /dev/vcrypto-a ) >>trace 2>&1 &
     fi
     a=$!
@@ -63,7 +63,8 @@ want=$(vcota sha256 source.img) || fail digest
 want=${want%% *}
 vcota seal2 demo.keys source.img update.bin >/dev/null || fail seal
 echo "SOURCE $want"
-for fault in healthy exit-before exit-after error-status wrong-a wrong-b wrong-both; do
+for fault in healthy exit-before exit-after error-status wrong-a wrong-b wrong-both latent-spare; do
+    ia=2
     case $fault in
         healthy)      fa=regular;         fb=regular ;;
         exit-before)  fa=ota-exit-before; fb=regular ;;
@@ -72,10 +73,11 @@ for fault in healthy exit-before exit-after error-status wrong-a wrong-b wrong-b
         wrong-a)      fa=ota-flip;        fb=regular ;;
         wrong-b)      fa=regular;         fb=ota-flip ;;
         wrong-both)   fa=ota-flip;        fb=ota-flip ;;
+        latent-spare) fa=ota-exit-at;     fb=ota-flip-all; ia=5 ;;
     esac
     for strategy in single standby dual; do
         : > trace
-        start_a "$fa"
+        start_a "$fa" "$ia"
         start_b "$fb"
         ready /dev/vcrypto-a
         ready /dev/vcrypto-b

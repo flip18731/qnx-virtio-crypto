@@ -1,57 +1,57 @@
 QNX localhost 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
 CASE prepare
-SOURCE 7fa18555816977cf9fc93d06f36f42999914047d2277b11ecc8313d8ecaf638a
+SOURCE 276e39d1877cb3aa79b865159b71cf2c1edf6877f770816beb5d65b429e97b5b
 VERIFIED pid=311308 chunks=33 recoveries=0
 COST strategy=single requests_a=33 requests_b=0 bytes_a=1048592 bytes_b=0
 RESULT fault=healthy strategy=single outcome=installed image=matches-source
-VERIFIED pid=425996 chunks=33 takeovers=0 isolations=0
+VERIFIED pid=417804 chunks=33 takeovers=0 isolations=0
 COST strategy=standby requests_a=33 requests_b=0 bytes_a=1048592 bytes_b=0
 RESULT fault=healthy strategy=standby outcome=installed image=matches-source
-VERIFIED pid=540684 chunks=33 dual=33 recoveries=0 repairs=0
+VERIFIED pid=532492 chunks=33 dual=33 recoveries=0 repairs=0
 COST strategy=dual requests_a=33 requests_b=33 bytes_a=1048592 bytes_b=1048592
 RESULT fault=healthy strategy=dual outcome=installed image=matches-source
 RECOVER lane=/dev/vcrypto-a chunk=2
-VERIFIED pid=655373 chunks=33 recoveries=1
+VERIFIED pid=638988 chunks=33 recoveries=1
 COST strategy=single requests_a=34 requests_b=0 bytes_a=1081360 bytes_b=0
-LAB exit before device request=2 pid=598028
+LAB exit before device request=2 pid=589837
 RESULT fault=exit-before strategy=single outcome=installed image=matches-source
 TAKEOVER chunk=2 reason=A-error
-VERIFIED pid=782349 chunks=33 takeovers=32 isolations=0
+VERIFIED pid=765964 chunks=33 takeovers=32 isolations=0
 COST strategy=standby requests_a=2 requests_b=32 bytes_a=65536 bytes_b=1015824
-LAB exit before device request=2 pid=725004
+LAB exit before device request=2 pid=708621
 RESULT fault=exit-before strategy=standby outcome=installed image=matches-source
-RECOVER lane=/dev/vcrypto-a chunk=2 us=59929
-VERIFIED pid=909325 chunks=33 dual=33 recoveries=1 repairs=0
+RECOVER lane=/dev/vcrypto-a chunk=2 us=61970
+VERIFIED pid=884748 chunks=33 dual=33 recoveries=1 repairs=0
 COST strategy=dual requests_a=34 requests_b=33 bytes_a=1081360 bytes_b=1048592
-LAB exit before device request=2 pid=851980
+LAB exit before device request=2 pid=835597
 RESULT fault=exit-before strategy=dual outcome=installed image=matches-source
 RECOVER lane=/dev/vcrypto-a chunk=2
-VERIFIED pid=1036301 chunks=33 recoveries=1
+VERIFIED pid=1011724 chunks=33 recoveries=1
 COST strategy=single requests_a=34 requests_b=0 bytes_a=1081360 bytes_b=0
-LAB lost pid=978956 completed=2 replied=1
+LAB lost pid=954381 completed=2 replied=1
 RESULT fault=exit-after strategy=single outcome=installed image=matches-source
 TAKEOVER chunk=2 reason=A-error
-VERIFIED pid=1163277 chunks=33 takeovers=32 isolations=0
-COST strategy=standby requests_a=2 requests_b=32 bytes_a=65536 bytes_b=1015824
-LAB lost pid=1105932 completed=2 replied=1
+VERIFIED pid=1130509 chunks=33 takeovers=31 isolations=0
+COST strategy=standby requests_a=3 requests_b=31 bytes_a=65552 bytes_b=1015808
+LAB lost pid=1081356 completed=2 replied=1
 RESULT fault=exit-after strategy=standby outcome=installed image=matches-source
-RECOVER lane=/dev/vcrypto-a chunk=2 us=107964
-VERIFIED pid=1290253 chunks=33 dual=33 recoveries=1 repairs=0
+RECOVER lane=/dev/vcrypto-a chunk=2 us=51734
+VERIFIED pid=1249293 chunks=33 dual=33 recoveries=1 repairs=0
 COST strategy=dual requests_a=34 requests_b=33 bytes_a=1081360 bytes_b=1048592
-LAB lost pid=1232908 completed=2 replied=1
+LAB lost pid=1200140 completed=2 replied=1
 RESULT fault=exit-after strategy=dual outcome=installed image=matches-source
 RECOVER lane=/dev/vcrypto-a chunk=2
-VERIFIED pid=1417229 chunks=33 recoveries=1
+VERIFIED pid=1368077 chunks=33 recoveries=1
 COST strategy=single requests_a=34 requests_b=0 bytes_a=1081360 bytes_b=0
 LAB device error status request=2
 RESULT fault=error-status strategy=single outcome=installed image=matches-source
 TAKEOVER chunk=2 reason=A-error
-VERIFIED pid=1536013 chunks=33 takeovers=1 isolations=0
+VERIFIED pid=1478669 chunks=33 takeovers=1 isolations=0
 COST strategy=standby requests_a=33 requests_b=1 bytes_a=1048592 bytes_b=32768
 LAB device error status request=2
 RESULT fault=error-status strategy=standby outcome=installed image=matches-source
-RECOVER lane=/dev/vcrypto-a chunk=2 us=8324
-VERIFIED pid=1654797 chunks=33 dual=33 recoveries=1 repairs=0
+RECOVER lane=/dev/vcrypto-a chunk=2 us=2508
+VERIFIED pid=1589261 chunks=33 dual=33 recoveries=1 repairs=0
 COST strategy=dual requests_a=34 requests_b=33 bytes_a=1081360 bytes_b=1048592
 LAB device error status request=2
 RESULT fault=error-status strategy=dual outcome=installed image=matches-source
@@ -60,25 +60,25 @@ COST strategy=single requests_a=2 requests_b=0 bytes_a=65536 bytes_b=0
 LAB flip request=2 status=0
 RESULT fault=wrong-a strategy=single outcome=refused image=previous-kept
 ISOLATE lane=A chunk=2 reason=digest
-VERIFIED pid=1892364 chunks=33 takeovers=32 isolations=1
+VERIFIED pid=1810444 chunks=33 takeovers=32 isolations=1
 COST strategy=standby requests_a=2 requests_b=32 bytes_a=65536 bytes_b=1015824
 LAB flip request=2 status=0
 RESULT fault=wrong-a strategy=standby outcome=installed image=matches-source
 ISOLATE lane=A chunk=2 reference=verified
 REPAIR lane=B chunk=2 bytes=32768
-VERIFIED pid=2011149 chunks=33 dual=2 recoveries=0 repairs=1
+VERIFIED pid=1921036 chunks=33 dual=2 recoveries=0 repairs=1
 COST strategy=dual requests_a=2 requests_b=34 bytes_a=65536 bytes_b=1081360
 LAB flip request=2 status=0
 RESULT fault=wrong-a strategy=dual outcome=installed image=matches-source
-VERIFIED pid=2129932 chunks=33 recoveries=0
+VERIFIED pid=2031628 chunks=33 recoveries=0
 COST strategy=single requests_a=33 requests_b=0 bytes_a=1048592 bytes_b=0
 RESULT fault=wrong-b strategy=single outcome=installed image=matches-source
-VERIFIED pid=2244620 chunks=33 takeovers=0 isolations=0
+VERIFIED pid=2138124 chunks=33 takeovers=0 isolations=0
 COST strategy=standby requests_a=33 requests_b=0 bytes_a=1048592 bytes_b=0
 RESULT fault=wrong-b strategy=standby outcome=installed image=matches-source
 ISOLATE lane=B chunk=2 reference=verified
 REPAIR lane=A chunk=2 bytes=32768
-VERIFIED pid=2359308 chunks=33 dual=2 recoveries=0 repairs=1
+VERIFIED pid=2244620 chunks=33 dual=2 recoveries=0 repairs=1
 COST strategy=dual requests_a=34 requests_b=2 bytes_a=1081360 bytes_b=65536
 LAB flip request=2 status=0
 RESULT fault=wrong-b strategy=dual outcome=installed image=matches-source
@@ -97,4 +97,23 @@ COST strategy=dual requests_a=2 requests_b=2 bytes_a=65536 bytes_b=65536
 LAB flip request=2 status=0
 LAB flip request=2 status=0
 RESULT fault=wrong-both strategy=dual outcome=refused image=previous-kept
+RECOVER lane=/dev/vcrypto-a chunk=5
+VERIFIED pid=2715661 chunks=33 recoveries=1
+COST strategy=single requests_a=34 requests_b=0 bytes_a=1081360 bytes_b=0
+LAB exit before device request=5 pid=2658316
+RESULT fault=latent-spare strategy=single outcome=installed image=matches-source
+TAKEOVER chunk=5 reason=A-error
+REFUSE chunk=5 digest mismatch on both devices
+COST strategy=standby requests_a=5 requests_b=1 bytes_a=163840 bytes_b=32768
+LAB exit before device request=5 pid=2785292
+LAB flip-all request=1 status=0
+RESULT fault=latent-spare strategy=standby outcome=refused image=previous-kept
+ISOLATE lane=B chunk=1 reference=verified
+REPAIR lane=A chunk=1 bytes=32768
+RECOVER lane=/dev/vcrypto-a chunk=4 us=59026
+VERIFIED pid=2961420 chunks=33 dual=1 recoveries=1 repairs=1
+COST strategy=dual requests_a=35 requests_b=1 bytes_a=1114128 bytes_b=32768
+LAB flip-all request=1 status=0
+LAB exit before device request=5 pid=2912269
+RESULT fault=latent-spare strategy=dual outcome=installed image=matches-source
 STRATEGY COMPLETE

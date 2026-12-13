@@ -20,10 +20,10 @@ digest before it replaces the old image.
 | `standby` | A computes. B is asked only when A fails or A's answer does not match the chunk digest. The installer does not wait for A to restart; it reconnects to A when A is back. |
 | `dual` (default) | A and B compute every chunk. A disagreement is settled against an independent software reference, the wrong device is isolated, and the right one must produce a fresh answer. |
 
-## Seven fault cases, each at a different stage
+## Eight fault cases, at different stages
 
 One fresh Arm QNX 8.0 guest in QEMU with two virtio-crypto devices. The same sealed 1 MiB
-update (33 chunks including the padding block) is installed 21 times: seven cases × three
+update (33 chunks including the padding block) is installed 24 times: eight cases × three
 strategies. Each case restarts both drivers. The faults come from a test-only linker wrapper
 ([`tests/admission-fault.c`](../tests/admission-fault.c)) that is not part of the regular driver.
 
@@ -35,44 +35,57 @@ strategies. Each case restarts both drivers. The faults come from a test-only li
 | `wrong-a` | A's device returns request 2 with **one flipped bit** and a success status |
 | `wrong-b` | the same on B |
 | `wrong-both` | the same on both devices, identical wrong answers |
+| `latent-spare` | B answers **every** request with one flipped bit (a latent fault), and A's driver dies before request 5 |
 
 After an exit a regular driver starts on the same device, as a supervisor would do.
 
 ## Result
 
-Cost is counted as device requests, not time. Run `node tests/check-strategy.cjs` to rebuild
-this table from the log; it also checks that every installed image matches the source and
-that every refusal kept the previous image.
+Cost is counted as device requests. That shows how much work each strategy gives the
+devices; it is not a time measurement, and fewer requests do not mean a proportionally
+shorter install. Run `node tests/check-strategy.cjs` to rebuild this table from the log.
+The checker requires, for every one of the 24 installs, the expected outcome, the exact
+injected fault and the exact reaction (takeover, recovery, isolation, repair or refusal),
+that every installed image matches the source and that every refusal kept the previous image.
+A copy of the log with all fault and reaction lines removed is rejected.
 
 | Case | single | standby | dual |
 |---|---|---|---|
-| healthy | installed, 33 requests | installed, 33 requests | installed, 66 requests |
+| healthy | installed, 33 requests | installed, 33 | installed, 66 |
 | exit-before | installed, 34 | installed, 34 | installed, 67 |
 | exit-after | installed, 34 | installed, 34 | installed, 67 |
 | error-status | installed, 34 | installed, 34 | installed, 67 |
 | wrong-a | **refused**, previous image kept | installed, 34 | installed, 36 |
 | wrong-b | installed, 33 (B never used) | installed, 33 (B never used) | installed, 36 (B isolated) |
 | wrong-both | refused, previous image kept | refused, previous image kept | refused, previous image kept |
+| latent-spare | installed, 34 (waits for A's restart) | **refused**, previous image kept | installed, 36 (B isolated in chunk 1) |
+| **total requests** | 206 | 212 | 379 |
 
-No strategy ever installed a wrong image: the authenticated digests make all three safe.
-The strategies differ in **availability** and **cost**:
+No strategy installed a wrong image in any of the 24 installs: the authenticated chunk
+digests catch every wrong answer. The strategies differ in **availability** and **work**:
 
-- **One device** is enough to stay correct, but a device that answers wrongly stops the update.
-- **Standby** completed every case that dual completed, with about **half the device work**.
-- **Dual** costs twice the work. What it buys is **early detection**: in `wrong-b` it found
-  and isolated the faulty B while A was healthy. With standby the same faulty B stays
-  unnoticed until A fails, and then both are unusable at once.
+- **One device** stays correct, but one wrong answer from it stops the update.
+- **Standby** gives the devices half the work of dual when nothing goes wrong (33 vs 66
+  requests) and 44 % less across all eight cases (212 vs 379). It completed seven of the
+  eight cases that dual completed.
+- **Dual** costs about twice the device work. What it buys is shown by `latent-spare`:
+  dual found the faulty B in the first chunk while A was healthy, kept using A, and
+  survived A's later restart. Standby never asked B until A failed, then found B wrong
+  too and had to refuse. In `wrong-b` the same latent fault went unnoticed by standby.
 
-**Conclusion.** For an update installer with authenticated chunk digests, `standby` is the
-better default trade-off; `dual` is worth its cost only where a latent fault in the spare
-device must be found before it is needed. The default stays `dual` only because the
-[100-restart experiment](RESILIENCE.md) was recorded with it.
+**Conclusion.** With authenticated chunk digests, a second device is not needed for
+correctness; it is needed for availability. A standby device is the cheaper choice as long
+as the spare is known to be good. Dual execution is the choice when a latent fault in the
+spare must be found before the spare is needed. Checking the standby device every Nth chunk
+might be a middle ground; that is not built or tested here. The installer's default stays
+`dual`, which is also what the [100-restart experiment](RESILIENCE.md) used.
 
 ## Limits
 
 - One recorded run, emulated devices in one QEMU process. The faults are injected in software.
-- Each fault hits one request of one instance. It does not cover hangs (the driver's own
-  timeout handles those, see [SAFETY.md](SAFETY.md) D3), a device that stays wrong after a
-  restart on every request, or faults during session creation.
+- Each case injects one fault pattern. Hangs (the driver's own timeout handles those, see
+  [SAFETY.md](SAFETY.md) D3) and faults during session creation are not covered.
+- In `dual`, if the remaining device also fails while repairing the same chunk, the update is
+  refused rather than retried. Safe, but not tested here.
 - Verified execution exists only in this installer. Ordinary qcrypto applications use the
   plugin's reconnect and retry, which cannot detect a wrong answer from the device.

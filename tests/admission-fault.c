@@ -50,7 +50,22 @@ int __wrap_vcrypto_hw_cipher(vcrypto_dev_t *dev, uint64_t sid, uint32_t op, uint
         fflush(stderr);
         _exit(77);
     }
+    /* Strategy matrix: as above, at request VC_LAB_INDEX instead of request 2. */
+    if (test && !strcmp(test,"ota-exit-at") && dev->startup_requests && getenv("VC_LAB_INDEX") &&
+        op == VCRYPTO_OP_DECRYPT && len == 32768 &&
+        dev->requests + 1 == strtoul(getenv("VC_LAB_INDEX"),NULL,10)) {
+        fprintf(stderr, "LAB exit before device request=%llu pid=%d\n",
+                (unsigned long long)dev->requests + 1, (int)getpid());
+        fflush(stderr);
+        _exit(77);
+    }
     int rc = __real_vcrypto_hw_cipher(dev, sid, op, algo, iv, ivlen, src, dst, len, status);
+    /* Strategy matrix: a latent fault, every answer has one flipped bit. */
+    if (test && !strcmp(test,"ota-flip-all") && rc == EOK && *status == 0 &&
+        dev->startup_requests && op == VCRYPTO_OP_DECRYPT && len == 32768) {
+        dst[17] ^= 1;
+        fprintf(stderr, "LAB flip-all request=%llu status=0\n", (unsigned long long)dev->requests);
+    }
     /* Strategy matrix: the device completes but reports an error status. */
     if (test && !strcmp(test,"ota-error") && rc == EOK && *status == 0 &&
         dev->startup_requests && op == VCRYPTO_OP_DECRYPT && len == 32768 && dev->requests == 2) {

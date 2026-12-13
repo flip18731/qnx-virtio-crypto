@@ -8,7 +8,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const FAULTS = ['healthy', 'exit-before', 'exit-after', 'error-status', 'wrong-a', 'wrong-b', 'wrong-both'];
+const FAULTS = ['healthy', 'exit-before', 'exit-after', 'error-status', 'wrong-a', 'wrong-b', 'wrong-both', 'latent-spare'];
 const STRATEGIES = ['single', 'standby', 'dual'];
 // What each strategy is expected to do. "refused" always means: nothing published,
 // the previous image kept.
@@ -20,7 +20,47 @@ const EXPECT = {
   'wrong-a':      { single: 'refused',   standby: 'installed', dual: 'installed' },
   'wrong-b':      { single: 'installed', standby: 'installed', dual: 'installed' },
   'wrong-both':   { single: 'refused',   standby: 'refused',   dual: 'refused' },
+  'latent-spare': { single: 'installed', standby: 'refused',   dual: 'installed' },
 };
+// The exact fault and reaction events each case must show, in log order (the
+// installer's lines first, then the driver's LAB lines). pid and timing values are
+// removed. A result without its injected fault, or with an unexpected reaction, fails.
+const A = '/dev/vcrypto-a';
+const ok = 'VERIFIED';
+const EVENTS = {
+  'healthy': { single: [ok], standby: [ok], dual: [ok] },
+  'exit-before': {
+    single:  ['RECOVER lane=' + A + ' chunk=2', ok, 'LAB exit before device request=2'],
+    standby: ['TAKEOVER chunk=2 reason=A-error', ok, 'LAB exit before device request=2'],
+    dual:    ['RECOVER lane=' + A + ' chunk=2', ok, 'LAB exit before device request=2'] },
+  'exit-after': {
+    single:  ['RECOVER lane=' + A + ' chunk=2', ok, 'LAB lost completed=2 replied=1'],
+    standby: ['TAKEOVER chunk=2 reason=A-error', ok, 'LAB lost completed=2 replied=1'],
+    dual:    ['RECOVER lane=' + A + ' chunk=2', ok, 'LAB lost completed=2 replied=1'] },
+  'error-status': {
+    single:  ['RECOVER lane=' + A + ' chunk=2', ok, 'LAB device error status request=2'],
+    standby: ['TAKEOVER chunk=2 reason=A-error', ok, 'LAB device error status request=2'],
+    dual:    ['RECOVER lane=' + A + ' chunk=2', ok, 'LAB device error status request=2'] },
+  'wrong-a': {
+    single:  ['REFUSE chunk=2 digest mismatch, no second device', 'LAB flip request=2 status=0'],
+    standby: ['ISOLATE lane=A chunk=2 reason=digest', ok, 'LAB flip request=2 status=0'],
+    dual:    ['ISOLATE lane=A chunk=2 reference=verified', 'REPAIR lane=B chunk=2 bytes=32768', ok, 'LAB flip request=2 status=0'] },
+  'wrong-b': {
+    single:  [ok], standby: [ok],
+    dual:    ['ISOLATE lane=B chunk=2 reference=verified', 'REPAIR lane=A chunk=2 bytes=32768', ok, 'LAB flip request=2 status=0'] },
+  'wrong-both': {
+    single:  ['REFUSE chunk=2 digest mismatch, no second device', 'LAB flip request=2 status=0'],
+    standby: ['ISOLATE lane=A chunk=2 reason=digest', 'REFUSE chunk=3 digest mismatch on both devices', 'LAB flip request=2 status=0', 'LAB flip request=2 status=0'],
+    dual:    ['REFUSE chunk=2 digest mismatch', 'LAB flip request=2 status=0', 'LAB flip request=2 status=0'] },
+  'latent-spare': {
+    single:  ['RECOVER lane=' + A + ' chunk=5', ok, 'LAB exit before device request=5'],
+    standby: ['TAKEOVER chunk=5 reason=A-error', 'REFUSE chunk=5 digest mismatch on both devices', 'LAB exit before device request=5', 'LAB flip-all request=1 status=0'],
+    dual:    ['ISOLATE lane=B chunk=1 reference=verified', 'REPAIR lane=A chunk=1 bytes=32768', 'RECOVER lane=' + A + ' chunk=4', ok,
+              'LAB flip-all request=1 status=0', 'LAB exit before device request=5'] },
+};
+const EVENT = /^(LAB|TAKEOVER|ISOLATE|REPAIR|RECOVER|REFUSE|VERIFIED)\b/;
+const norm = l => l.startsWith('VERIFIED') ? ok
+  : l.replace(/ pid=\d+/g, '').replace(/ us=\d+$/, '');
 
 function check(text) {
   if (!/^QNX .+QEMU_virt aarch64le$/m.test(text)) throw Error('missing Arm guest banner');
@@ -30,9 +70,10 @@ function check(text) {
   if (!src) throw Error('missing source digest');
   const lines = text.split('\n');
   const rows = {};
-  let cost = null, n = 0;
+  let cost = null, n = 0, events = [];
   for (const l of lines) {
     let m;
+    if (EVENT.test(l)) events.push(norm(l));
     if ((m = l.match(/^COST strategy=(\w+) requests_a=(\d+) requests_b=(\d+) bytes_a=(\d+) bytes_b=(\d+)$/)))
       cost = { s: m[1], a: +m[2], b: +m[3] };
     if ((m = l.match(/^RESULT fault=([\w-]+) strategy=(\w+) outcome=(installed|refused) image=(matches-source|previous-kept)$/))) {
@@ -42,8 +83,13 @@ function check(text) {
       if (!cost || cost.s !== s) throw Error('missing COST line before ' + l);
       rows[f] ??= {};
       if (rows[f][s]) throw Error('duplicate ' + l);
+      const want = EVENTS[f][s];
+      if (JSON.stringify(events) !== JSON.stringify(want))
+        throw Error(`${f}/${s}: events ${JSON.stringify(events)}, expected ${JSON.stringify(want)}`);
+      if ((o === 'installed') !== events.includes(ok)) throw Error('outcome without VERIFIED/REFUSE: ' + l);
+      if ((f === 'wrong-b' && s !== 'dual') && cost.b !== 0) throw Error('B used in ' + l);
       rows[f][s] = { outcome: o, requests: cost.a + cost.b, a: cost.a, b: cost.b };
-      cost = null; n++;
+      cost = null; n++; events = [];
     }
   }
   if (n !== FAULTS.length * STRATEGIES.length) throw Error(`expected ${FAULTS.length * STRATEGIES.length} results, got ${n}`);
@@ -81,8 +127,15 @@ if (require.main === module) {
     t => t.replace(/requests_a=33/, 'requests_a=30'),
     t => t.replace(/^COST .*\n/m, ''),
     t => t.replace(/strategy=standby outcome=installed/, 'strategy=standby outcome=refused'),
+    // every injected fault and every reaction removed (the other review's test)
+    t => t.split('\n').filter(l => !/^(LAB|TAKEOVER|ISOLATE|REPAIR|RECOVER)\b/.test(l)).join('\n'),
+    t => t.replace(/^LAB flip request=2 status=0\n/m, ''),
+    t => t.replace(/^ISOLATE lane=B/m, 'ISOLATE lane=A'),
+    t => t.replace(/^TAKEOVER .*\n/m, ''),
+    t => t.replace(/^RECOVER .*\n/m, ''),
+    t => t.replace(/^LAB lost .*\n/m, ''),
   ];
   for (const mut of muts) { const t = mut(text); if (t === text) continue; try { check(t); } catch { rejected++; } }
-  console.log(`PASS 21 results match the expected outcomes. ${rejected} altered transcripts rejected. This checks the saved text only.`);
+  console.log(`PASS ${FAULTS.length * STRATEGIES.length} results match the expected outcomes and fault events. ${rejected} altered transcripts rejected. This checks the saved text only.`);
 }
 module.exports = { check, table };
