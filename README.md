@@ -8,6 +8,8 @@
 device return a wrong result while reporting success. The installed image still matched the
 source, byte for byte.**
 
+<p align="center"><img src="docs/img/gallery-1-stress.png" alt="Selected unedited lines from the guest log: installer pid 1163276, 100 RECOVER lines, ISOLATE lane=B chunk=105, REPAIR lane=A chunk=105, VERIFIED recoveries=100 repairs=1, readback verified, and equal SHA-256 for source and installed image" width="760"></p>
+
 In one QNX 8.0 Arm guest with two virtio-crypto devices, one installer process (the same PID from
 start to end) decrypted a 4 MiB update. The driver for device A exited 100 times; each time a new
 driver started, and the installer reconnected and repeated only the interrupted block. Device B
