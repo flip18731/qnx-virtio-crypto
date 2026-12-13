@@ -35,6 +35,7 @@ typedef struct {
     vcrypto_identity_t id;
     int isolated;
     unsigned long reqs, bytes;  /* requests dispatched to this device (cost, not time) */
+    uint64_t sent, waited;      /* last request: dispatch time and how long it took (us) */
 } lane;
 
 static size_t padded(size_t n) { return n + BLOCK - n % BLOCK; }
@@ -127,6 +128,8 @@ static int connect_lane(lane *d, const byte *key)
     return 1;
 }
 
+static uint64_t micros(void);
+
 static int request(lane *d, const byte *iv, const byte *src, size_t n, byte *dst)
 {
     vcrypto_cipher_hdr_t h = {.session_id=d->sid, .ivlen=BLOCK, .len=(uint32_t)n, .status=-1};
@@ -138,7 +141,9 @@ static int request(lane *d, const byte *iv, const byte *src, size_t n, byte *dst
     SETIOV(&reply[1], dst, n);
     d->reqs++;
     d->bytes += n;
+    d->sent = micros();
     int rc = devctlv(d->fd, DCMD_VCRYPTO_CIPHER, 3, 2, send, reply, NULL);
+    d->waited = micros() - d->sent;
     if (rc != EOK) return rc;
     return h.status == 0 && h.len == n && h.session_id == d->sid ? EOK : EIO;
 }
@@ -150,10 +155,18 @@ static uint64_t micros(void)
     return (uint64_t)t.tv_sec*1000000u + t.tv_nsec/1000u;
 }
 
+/* A request the driver gave up on after its device timeout: say how long it waited. */
+static void note_timeout(const lane *d, int rc, unsigned chunk)
+{
+    if (rc == ETIMEDOUT)
+        printf("TIMEOUT lane=%s chunk=%u waited_us=%llu\n", d->path, chunk, (unsigned long long)d->waited);
+}
+
 static int recover(lane *d, int rc, uint64_t start, const byte *key, const byte *iv, const byte *src, size_t n,
                  byte *dst, const byte *hash, unsigned chunk, unsigned *recoveries)
 {
     if (rc != EBADF && rc != ESRCH && rc != ENOENT && rc != EIO && rc != ETIMEDOUT) return 0;
+    note_timeout(d, rc, chunk);
     drop(d);
     for (unsigned i = 0; i < 300; ++i) {
         if (connect_lane(d,key)) break;
@@ -206,7 +219,7 @@ static int restore_single(FILE *stage, const byte *pkg, size_t len, const byte *
         size_t n = portion(body-off);
         const byte *iv = off ? data+off-BLOCK : pkg+16, *want = pkg+HEADER+(chunk-1)*HASH;
         int rc = request(&dev[0],iv,data+off,n,answer);
-        if (rc && !recover(&dev[0],rc,0,key,iv,data+off,n,answer,want,chunk,&recoveries)) {
+        if (rc && !recover(&dev[0],rc,micros(),key,iv,data+off,n,answer,want,chunk,&recoveries)) {
             printf("REFUSE device=A chunk=%u\n",chunk); goto done;
         }
         if (!verified(answer,n,want)) { printf("REFUSE chunk=%u digest mismatch, no second device\n",chunk); goto done; }
@@ -247,7 +260,8 @@ static int restore_standby(FILE *stage, const byte *pkg, size_t len, const byte 
         int good = 0;
         if (a_up && !dev[0].isolated) {
             int rc = request(&dev[0],iv,data+off,n,answer);
-            if (rc) { drop(&dev[0]); a_up = 0; printf("TAKEOVER chunk=%u reason=A-error\n",chunk); }
+            if (rc) { note_timeout(&dev[0], rc, chunk); drop(&dev[0]); a_up = 0;
+                      printf("TAKEOVER chunk=%u reason=A-error\n",chunk); }
             else if (verified(answer,n,want)) good = 1;
             else { dev[0].isolated = 1; drop(&dev[0]); isolations++;
                    printf("ISOLATE lane=A chunk=%u reason=digest\n",chunk); }

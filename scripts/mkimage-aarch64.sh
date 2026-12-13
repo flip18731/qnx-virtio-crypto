@@ -24,6 +24,7 @@ if [ "${VCRYPTO_ADMISSION_LAB:-0}" = 1 ]; then
 [perms=0755] vc-stage-fault=$(mpath "$repo/build/admission/aarch64le")/vc-stage-fault
 [perms=0755] resilience-guest.sh=$(mpath "$repo/tests")/resilience-guest.sh
 [perms=0755] strategy-guest.sh=$(mpath "$repo/tests")/strategy-guest.sh
+[perms=0755] hang-guest.sh=$(mpath "$repo/tests")/hang-guest.sh
 [perms=0755] admission-guest.sh=$(mpath "$repo/tests")/admission-guest.sh
 [perms=0755] admission-launch.sh=$(mpath "$repo/tests")/admission-launch.sh
 EOF

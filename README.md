@@ -35,19 +35,20 @@ and the flipped bit come from a test-only build of the driver; the update is ran
 checksums no strategy installed a wrong image; the second device buys availability. An adaptive
 standby completed 8 of 9 cases with single-device work in normal operation ([docs/STRATEGY.md](docs/STRATEGY.md)).
 
-**Check it in 8 minutes**
+**Check it in 9 minutes**
 
 | | What | Where | Time |
 |---|---|---|---|
 | 1 | The experiment above: 100 driver exits and one wrong answer in one update, same SHA-256. When both devices are wrong in the same way, or the repair is wrong too, the installer refuses and the old image keeps its digest | [docs/RESILIENCE.md](docs/RESILIENCE.md); `node tests/check-resilience.cjs evidence/resilience-recheck.log` | 1 min |
-| 2 | Do you need two devices? Four strategies in nine scenarios (eight faults, one healthy baseline): no wrong image installed by any; adaptive completed 8 of 9 cases with single-device work when healthy, dual 7 of 9 at twice the work | [docs/STRATEGY.md](docs/STRATEGY.md); `node tests/check-strategy.cjs` | 1 min |
-| 3 | A device that is wrong from the start: a startup self-test refuses it before it registers | [docs/ADMISSION.md](docs/ADMISSION.md); `node tests/check-admission.cjs` | 1 min |
-| 4 | Two ECUs: attacks rejected while both drivers crash, scored against the sender's own record | [`evidence/ecu-run.log`](evidence/ecu-run.log), [below](#also-two-ecus-on-one-bus) | 1 min |
-| 5 | An unchanged qcrypto application installs an update while the driver is killed twice: same SHA-256, a tampered copy rejected | [`evidence/demo-run.log`](evidence/demo-run.log), scene 7 | 1 min |
-| 6 | Two virtual devices behind one `/dev/vcrypto`: the supervisor switches A → B → A during a 6 MiB update, the byte counters add up to the ciphertext | [docs/PAIR.md](docs/PAIR.md); `node tests/check-pair.cjs` | 1 min |
-| 7 | 1,000,000 hostile messages: 0 crashes, 0 hangs, 0 leaked device sessions | [`evidence/fuzz-run.log`](evidence/fuzz-run.log) | 30 s |
-| 8 | The code behind it: interrupt thread, reconnect after a restart, the block check | [Code tour](#code-tour) | 1 min |
-| 9 | What is not tested | [Limitations](#limitations) | 30 s |
+| 2 | A device that stops responding: the driver's own 5 s timeout fires, it exits, a replacement starts and the same installer finishes; without a replacement the update is refused | [docs/HANG.md](docs/HANG.md); `node tests/check-hang.cjs` | 1 min |
+| 3 | Do you need two devices? Four strategies in nine scenarios (eight faults, one healthy baseline): no wrong image installed by any; adaptive completed 8 of 9 cases with single-device work when healthy, dual 7 of 9 at twice the work | [docs/STRATEGY.md](docs/STRATEGY.md); `node tests/check-strategy.cjs` | 1 min |
+| 4 | A device that is wrong from the start: a startup self-test refuses it before it registers | [docs/ADMISSION.md](docs/ADMISSION.md); `node tests/check-admission.cjs` | 1 min |
+| 5 | Two ECUs: attacks rejected while both drivers crash, scored against the sender's own record | [`evidence/ecu-run.log`](evidence/ecu-run.log), [below](#also-two-ecus-on-one-bus) | 1 min |
+| 6 | An unchanged qcrypto application installs an update while the driver is killed twice: same SHA-256, a tampered copy rejected | [`evidence/demo-run.log`](evidence/demo-run.log), scene 7 | 1 min |
+| 7 | Two virtual devices behind one `/dev/vcrypto`: the supervisor switches A → B → A during a 6 MiB update, the byte counters add up to the ciphertext | [docs/PAIR.md](docs/PAIR.md); `node tests/check-pair.cjs` | 1 min |
+| 8 | 1,000,000 hostile messages: 0 crashes, 0 hangs, 0 leaked device sessions | [`evidence/fuzz-run.log`](evidence/fuzz-run.log) | 30 s |
+| 9 | The code behind it: interrupt thread, reconnect after a restart, the block check | [Code tour](#code-tour) | 1 min |
+| 10 | What is not tested | [Limitations](#limitations) | 30 s |
 
 The `node tests/check-*.cjs` scripts need only Node.js 20+, no QNX SDK. They check that the saved
 logs are complete and consistent; re-running the experiments needs QNX and QEMU.
@@ -119,7 +120,7 @@ It is a working building block, not a production automotive service:
 | Two architectures | Same source on aarch64le (QEMU `virt`) over a new virtio-mmio transport | [`evidence/aarch64-run.log`](evidence/aarch64-run.log), [docs/AARCH64.md](docs/AARCH64.md) |
 | Optional learned guard | Contains abuse that stays inside the quotas (churn, hoarding, id probing, descriptor abuse, priority abuse); no normal process limited. A new client during hoarding: 2 failed known-answer tests without it, 0 with it. Only a little better than simple rules plus a z-score combined | [docs/AI.md](docs/AI.md), [`evidence/vcguard/`](evidence/vcguard/) |
 | Device switching and provider selection | Two virtual devices in one Arm guest, optional strict AES provider selection, a full previous installation preserved on failure and 250 successful round trips in a separate concurrent test | [docs/PAIR.md](docs/PAIR.md) |
-| Designed failure behaviour | Of 47 failure modes, 36 have automated tests or recorded runs. The table identifies the remaining reviews, manual test and open limits. | [docs/SAFETY.md](docs/SAFETY.md) |
+| Designed failure behaviour | Of 47 failure modes, 37 have automated tests or recorded runs. The table identifies the remaining reviews, manual test and open limits. | [docs/SAFETY.md](docs/SAFETY.md) |
 
 **New to QNX drivers?** The [codelab](codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md)
 (in the format of the official QNX codelabs) takes you from an empty folder to this driver running
@@ -572,7 +573,7 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
 | `config/` | SLM configuration and the mkqnximage option `--vcrypto` |
 | `scripts/` | build/deploy loop, QEMU launchers, restart supervisor, scripted demo, guard experiments |
 | `codelab/` | [the codelab](codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md), in the Markdown format of the QNX codelabs repository |
-| `docs/` | [SAFETY](docs/SAFETY.md), [AI](docs/AI.md), [MODEL_CARD](docs/MODEL_CARD.md), [AARCH64](docs/AARCH64.md), [PAIR](docs/PAIR.md), [ADMISSION](docs/ADMISSION.md), [RESILIENCE](docs/RESILIENCE.md), [STRATEGY](docs/STRATEGY.md), [DEMO](docs/DEMO.md) (video script), [DEVPOST](docs/DEVPOST.md) (submission text) |
+| `docs/` | [SAFETY](docs/SAFETY.md), [AI](docs/AI.md), [MODEL_CARD](docs/MODEL_CARD.md), [AARCH64](docs/AARCH64.md), [PAIR](docs/PAIR.md), [ADMISSION](docs/ADMISSION.md), [RESILIENCE](docs/RESILIENCE.md), [STRATEGY](docs/STRATEGY.md), [HANG](docs/HANG.md), [DEMO](docs/DEMO.md) (video script), [DEVPOST](docs/DEVPOST.md) (submission text) |
 | `evidence/` | logs of the demo, two-ECU, fuzz, AArch64 and vcguard runs that back the results above |
 | `video/` | Earlier film and renderer. [The missing 105](docs/DEMO.md) uses the ECU log and the [Arm serial recording](evidence/pair-run.cast). |
 

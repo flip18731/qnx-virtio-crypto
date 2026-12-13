@@ -36,6 +36,22 @@ int __wrap_MsgReplyv(rcvid_t id, long status, const struct iovec *iov, size_t co
     return __real_MsgReplyv(id, status, iov, count);
 }
 
+/* Device hang (SAFETY.md D3): suppress the doorbell for one request, so the
+ * device never sees it and never completes it. The driver's own, unchanged
+ * timeout in submit_and_wait() has to detect this. */
+static volatile int lab_skip_kick;
+extern void __real_vq_kick(virtqueue_t *);
+void __wrap_vq_kick(virtqueue_t *vq)
+{
+    if (lab_skip_kick) {
+        lab_skip_kick = 0;
+        fprintf(stderr, "LAB hang: doorbell suppressed, the device never sees this request\n");
+        fflush(stderr);
+        return;
+    }
+    __real_vq_kick(vq);
+}
+
 extern int __real_vcrypto_hw_cipher(vcrypto_dev_t *, uint64_t, uint32_t, uint32_t,
     const uint8_t *, uint32_t, const uint8_t *, uint8_t *, uint32_t, int *);
 
@@ -58,6 +74,12 @@ int __wrap_vcrypto_hw_cipher(vcrypto_dev_t *dev, uint64_t sid, uint32_t op, uint
                 (unsigned long long)dev->requests + 1, (int)getpid());
         fflush(stderr);
         _exit(77);
+    }
+    if (test && !strcmp(test,"hang") && dev->startup_requests && getenv("VC_LAB_INDEX") &&
+        op == VCRYPTO_OP_DECRYPT && len == 32768 &&
+        dev->requests + 1 == strtoul(getenv("VC_LAB_INDEX"),NULL,10)) {
+        fprintf(stderr, "LAB hang request=%llu pid=%d\n", (unsigned long long)dev->requests + 1, (int)getpid());
+        lab_skip_kick = 1;
     }
     int rc = __real_vcrypto_hw_cipher(dev, sid, op, algo, iv, ivlen, src, dst, len, status);
     /* Strategy matrix: a latent fault, every answer has one flipped bit. */

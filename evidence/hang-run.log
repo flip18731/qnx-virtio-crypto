@@ -1,0 +1,53 @@
+QNX localhost 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
+CASE prepare
+SOURCE f255801b9f02c990a9d99461d85315e79d3aff89c0f93cb972e13253c7b0ed44
+CASE recover strategy=single
+PREVIOUS 4d435c0f4cabdb747b419074e6890bac443a3561a2b0c857926c5171f8c1c38e
+CLIENT pid=311309
+TIMEOUT lane=/dev/vcrypto-a chunk=3 waited_us=5036036
+RECOVER lane=/dev/vcrypto-a chunk=3 us=119634
+VERIFIED pid=311309 chunks=33 recoveries=1
+COST strategy=single requests_a=34 requests_b=0 bytes_a=1081360 bytes_b=0
+INSTALLED2 readback=verified bytes=1048576
+LAB hang request=3 pid=253964
+LAB hang: doorbell suppressed, the device never sees this request
+devc-vcrypto: error: device timeout on queue 0 - device marked broken
+devc-vcrypto: error: exiting after device failure
+DRIVER A exit=1
+SNAP a
+requests       : 31
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+RESULT case=recover outcome=installed image=f255801b9f02c990a9d99461d85315e79d3aff89c0f93cb972e13253c7b0ed44
+CASE takeover strategy=adaptive
+PREVIOUS f393554a607272eab8f958520a4459b9bc6db2ea6eb9ab9196deeadb221a9937
+CLIENT pid=454669
+TIMEOUT lane=/dev/vcrypto-a chunk=3 waited_us=5049237
+TAKEOVER chunk=3 reason=A-error
+VERIFIED pid=454669 chunks=33 takeovers=31 isolations=0 recoveries=0
+COST strategy=adaptive requests_a=3 requests_b=31 bytes_a=98304 bytes_b=983056
+INSTALLED2 readback=verified bytes=1048576
+LAB hang request=3 pid=397324
+LAB hang: doorbell suppressed, the device never sees this request
+devc-vcrypto: error: device timeout on queue 0 - device marked broken
+devc-vcrypto: error: exiting after device failure
+DRIVER A exit=1
+SNAP a
+requests       : 0
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+RESULT case=takeover outcome=installed image=f255801b9f02c990a9d99461d85315e79d3aff89c0f93cb972e13253c7b0ed44
+CASE no-restart strategy=single
+PREVIOUS 9dacdde9332f72e61821af1154a3154da06d0fda0b308fd4cf5b3e4e22004652
+CLIENT pid=598028
+TIMEOUT lane=/dev/vcrypto-a chunk=3 waited_us=5024722
+REFUSE device=A chunk=3
+COST strategy=single requests_a=3 requests_b=0 bytes_a=98304 bytes_b=0
+LAB hang request=3 pid=540685
+LAB hang: doorbell suppressed, the device never sees this request
+devc-vcrypto: error: device timeout on queue 0 - device marked broken
+devc-vcrypto: error: exiting after device failure
+DRIVER A exit=1
+SNAP a absent
+RESULT case=no-restart outcome=refused image=9dacdde9332f72e61821af1154a3154da06d0fda0b308fd4cf5b3e4e22004652
+HANG COMPLETE

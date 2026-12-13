@@ -7,6 +7,8 @@ const fs = require('node:fs');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
 const args = process.argv.slice(2);
+const hang = args[0] === '--hang';
+if (hang) args.shift();
 const strategy = args[0] === '--strategy';
 if (strategy) args.shift();
 const resilience = args[0] === '--resilience';
@@ -20,8 +22,8 @@ if (lab && (checked || !['healthy','missing','wrong','none'].includes(scenario))
   process.exit(2);
 }
 const [image, file, cast] = args;
-if (((resilience || strategy) && (checked || lab)) || (resilience && strategy) || !image || args.length > 3 || !fs.existsSync(image) || (file && fs.existsSync(file)) || (cast && (file===cast || fs.existsSync(cast)))) {
-  console.error('Usage: node scripts/demo-pair.cjs [--resilience | --strategy | --checked | --admission CASE] path/to/ifs.bin [new-log-file [new-serial.cast]]');
+if (((resilience || strategy || hang) && (checked || lab)) || [resilience, strategy, hang].filter(Boolean).length > 1 || !image || args.length > 3 || !fs.existsSync(image) || (file && fs.existsSync(file)) || (cast && (file===cast || fs.existsSync(cast)))) {
+  console.error('Usage: node scripts/demo-pair.cjs [--resilience | --strategy | --hang | --checked | --admission CASE] path/to/ifs.bin [new-log-file [new-serial.cast]]');
   process.exit(2);
 }
 const qemu = process.env.QEMU_ARM || (process.platform === 'win32' ?
@@ -45,7 +47,8 @@ function finish(err) {
     const first = log.search(/^QNX .+QEMU_virt aarch64le$/m);
     if (first < 0) throw Error('Missing guest banner');
     const record = log.slice(first).trimEnd().replace(/[ \t]+$/gm, '') + '\n';
-    const result = strategy ? require('../tests/check-strategy.cjs').check(record)
+    const result = hang ? require('../tests/check-hang.cjs').check(record)
+                       : strategy ? require('../tests/check-strategy.cjs').check(record)
                        : resilience ? require('../tests/check-resilience.cjs').check(record)
                        : lab ? require('../tests/check-admission.cjs').check(record,scenario)
                        : require('../tests/check-pair.cjs').check(record, checked);
@@ -86,7 +89,8 @@ const server = net.createServer(sock => {
         if (ended) return;
         log = '';
         epoch=performance.now();
-        const command=strategy ? 'strategy-guest.sh --isolated-ram-guest'
+        const command=hang ? 'hang-guest.sh --isolated-ram-guest'
+                          : strategy ? 'strategy-guest.sh --isolated-ram-guest'
                           : resilience ? 'resilience-guest.sh --isolated-ram-guest'
                           : lab ? 'admission-guest.sh --isolated-ram-guest '+scenario
                           : 'vcrypto-pair-test.sh --isolated-ram-guest'+(checked?' --checked':'');

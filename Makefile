@@ -40,7 +40,7 @@ $(LAB):
 	mkdir -p $@
 
 $(LAB)/vc-fault: $(DRV_SRC) $(DRV_HDR) tests/admission-fault.c Makefile | $(LAB)
-	$(CC) $(CFLAGS) -o $@ $(DRV_SRC) tests/admission-fault.c -Wl,--wrap=MsgReplyv -Wl,--wrap=vcrypto_hw_cipher -lpci -lslog2
+	$(CC) $(CFLAGS) -o $@ $(DRV_SRC) tests/admission-fault.c -Wl,--wrap=MsgReplyv -Wl,--wrap=vcrypto_hw_cipher -Wl,--wrap=vq_kick -lpci -lslog2
 
 $(LAB)/vc-stream: tests/admission-stream.c tools/vcprovider.h Makefile | $(LAB)
 	$(CC) $(CFLAGS) -o $@ tests/admission-stream.c -lqcrypto

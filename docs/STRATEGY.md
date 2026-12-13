@@ -92,8 +92,8 @@ The installer's default stays `dual`, which the [100-restart experiment](RESILIE
 - One recorded run, emulated devices in one QEMU process. The faults are injected in software.
 - Dual's two requests per chunk are issued one after the other, so a slow A also delays B;
   parallel dispatch is not built.
-- Each case injects one fault pattern. Hangs (the driver's own timeout handles those, see
-  [SAFETY.md](SAFETY.md) D3) and faults during session creation are not covered.
+- Each case injects one fault pattern. A device that stops responding is tested separately in
+  [HANG.md](HANG.md); faults during session creation are not covered.
 - In `dual`, if the remaining device also fails while repairing the same chunk, the update is
   refused rather than retried. Safe, but not tested here.
 - Verified execution exists only in this installer. Ordinary qcrypto applications use the
