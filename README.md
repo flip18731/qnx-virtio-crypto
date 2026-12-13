@@ -13,7 +13,8 @@ start to end) decrypted a 4 MiB update. The driver for device A exited 100 times
 driver started, and the installer reconnected and repeated only the interrupted block. Device B
 then returned block 105 with one flipped bit and a success status. The installer compared it with
 the authenticated checksum for that block, isolated B, had A compute the block again, read the
-staged file back and only then replaced the old image. Final SHA-256 = source SHA-256.
+staged file back and only then replaced the old image. Final SHA-256 = source SHA-256. When both devices returned the same wrong answer, or the repair
+itself came back wrong, the installer [refused](evidence/resilience-recheck.log#L20-L46) and the old image kept its digest.
 [Guest log](evidence/resilience-recheck.log#L337) · [How it works](docs/RESILIENCE.md) ·
 check the log offline: `node tests/check-resilience.cjs evidence/resilience-recheck.log`
 
@@ -36,7 +37,7 @@ standby completed 8 of 9 cases with single-device work in normal operation ([doc
 
 | | What | Where | Time |
 |---|---|---|---|
-| 1 | The experiment above: 100 driver exits and one wrong answer in one update, same SHA-256 | [docs/RESILIENCE.md](docs/RESILIENCE.md); `node tests/check-resilience.cjs evidence/resilience-recheck.log` | 1 min |
+| 1 | The experiment above: 100 driver exits and one wrong answer in one update, same SHA-256. When both devices are wrong in the same way, or the repair is wrong too, the installer refuses and the old image keeps its digest | [docs/RESILIENCE.md](docs/RESILIENCE.md); `node tests/check-resilience.cjs evidence/resilience-recheck.log` | 1 min |
 | 2 | Do you need two devices? Four strategies in nine scenarios (eight faults, one healthy baseline): no wrong image installed by any; adaptive completed 8 of 9 cases with single-device work when healthy, dual 7 of 9 at twice the work | [docs/STRATEGY.md](docs/STRATEGY.md); `node tests/check-strategy.cjs` | 1 min |
 | 3 | A device that is wrong from the start: a startup self-test refuses it before it registers | [docs/ADMISSION.md](docs/ADMISSION.md); `node tests/check-admission.cjs` | 1 min |
 | 4 | Two ECUs: attacks rejected while both drivers crash, scored against the sender's own record | [`evidence/ecu-run.log`](evidence/ecu-run.log), [below](#also-two-ecus-on-one-bus) | 1 min |
