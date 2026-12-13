@@ -1,6 +1,7 @@
 /*
  * vcdemo - uses only the standard QNX qcrypto API. Which plugin serves a
- * request is decided by qcrypto.conf tags, not by this code:
+ * request is decided by qcrypto.conf tags. The optional provider policy
+ * checks the actual result for requests tagged "hw".
  *
  *     vcrypto    tags=hw            <- qcrypto-vcrypto.so: virtio-crypto device
  *     openssl-3  tags=*             <- software fallback
@@ -13,6 +14,7 @@
  *                    driver-restart demo), prints progress
  *
  * Environment: QCRYPTO_CONF (default ./qcrypto.conf)
+ *              VCRYPTO_REQUIRE_DEVICE=1 to refuse software AES on tag "hw"
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -24,6 +26,7 @@
 #include <qcrypto/qcrypto.h>
 #include <qcrypto/qcrypto_error.h>
 #include <qcrypto/qcrypto_keys.h>
+#include "vcprovider.h"
 
 #define MAXBUF (256 * 1024)
 
@@ -43,7 +46,7 @@ typedef struct {
 static int job_open(job_t *j, const char *alg, const char *tag, const uint8_t *key, size_t klen)
 {
     memset(j, 0, sizeof(*j));
-    int r = qcrypto_cipher_request(alg, tag, 0, &j->cipher);
+    int r = vc_request_aes(alg, tag, &j->cipher);
     if (r) { fprintf(stderr, "qcrypto_cipher_request(%s, tag %s): %s\n", alg, tag, qcrypto_strerror(r)); return r; }
     r = qcrypto_keygen_request("symmetric", tag, 0, &j->keyctx);
     if (r) { fprintf(stderr, "qcrypto_keygen_request(symmetric): %s\n", qcrypto_strerror(r)); return r; }
@@ -187,6 +190,11 @@ static int cmd_loop(int n)
     rnd(iv, 16);
     job_t J;
     if (job_open(&J, "aes-256-cbc", "hw", key, 32)) return 1;
+    const char *strict = getenv("VCRYPTO_REQUIRE_DEVICE");
+    if (strict && !strcmp(strict, "1")) {
+        printf("round trip provider: %s (tag hw)\n", qcrypto_plugin_name(J.cipher));
+        fflush(stdout);
+    }
     /* VCDEMO_PACE_MS: pause between round trips (default 10 ms); e.g. 1000 for a
        client that encrypts one record per second */
     long pace = getenv("VCDEMO_PACE_MS") ? atol(getenv("VCDEMO_PACE_MS")) : 10;

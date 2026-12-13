@@ -1,0 +1,192 @@
+QNX localhost 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
+CASE prepare
+wrote demo.keys (AES-256 key + HMAC-SHA256 key, mode 0600)
+sealed previous.img -> old.sealed: 1048576 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
+sealed source.img -> update.sealed: 6291456 bytes, AES-256-CBC + HMAC-SHA256 (tag sw)
+SEALED 6291536
+2a2aa11f3109ae4829b8807647aa9fa552a81a51ec6b667c8f1613facef8d536  previous.img
+c8ca2b2f2df4fb496e1e5eb2c3a99d920301056e18a2e65e4637f887b99a2ec5  source.img
+CASE fallback
+authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
+decrypting on openssl-3 (tag hw)
+    2 MiB decrypted
+    4 MiB decrypted
+    6 MiB decrypted
+installed fallback.img: 6291456 bytes
+c8ca2b2f2df4fb496e1e5eb2c3a99d920301056e18a2e65e4637f887b99a2ec5  fallback.img
+CASE refused
+authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
+provider policy: refused openssl-3 for aes-256-cbc (tag hw), vcrypto required
+vcota: decrypt setup (is devc-vcrypto running?): algorithm doesn't support this function
+provider policy: refused openssl-3 for aes-128-cbc (tag hw), vcrypto required
+vcsecoc: device CMAC setup: algorithm doesn't support this function (is devc-vcrypto running?)
+provider policy: refused openssl-3 for aes-256-cbc (tag hw), vcrypto required
+qcrypto_cipher_request(aes-256-cbc, tag hw): algorithm doesn't support this function
+authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
+VCRYPTO_REQUIRE_DEVICE must be 0 or 1
+vcota: decrypt setup (is devc-vcrypto running?): invalid parameters
+No output
+CASE misrouted
+SNAP ONLINE
+devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+device status  : ready
+services       : 0x7 (cipher)
+cipher algos   : aes-cbc
+max key / req  : 64 bytes / 65536 bytes (device: 1048576)
+sessions open  : 0
+requests       : 0
+bytes          : 0
+errors         : 0
+END SNAP
+authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
+provider policy: refused openssl-3 for aes-256-cbc (tag hw), vcrypto required
+vcota: decrypt setup (is devc-vcrypto running?): algorithm doesn't support this function
+No output
+CASE provisioned
+authenticated: HMAC-SHA256 ok (tag sw), 1048576-byte image
+decrypting on vcrypto (tag hw)
+installed current.img: 1048576 bytes
+2a2aa11f3109ae4829b8807647aa9fa552a81a51ec6b667c8f1613facef8d536  current.img
+No temporary image
+AES-CMAC composed from AES-CBC on vcrypto (tag hw)
+  RFC 4493 subkey K1   fbeed618357133667c85e08f7236a8de  ok
+  RFC 4493 example 1   len  0  bb1d6929e95937287fa37d129b756746  ok
+  RFC 4493 example 2   len 16  070a16b46b4d4144f79bdd9dd04a287c  ok
+  RFC 4493 example 3   len 40  dfa66747de9ae63030ca32611497c827  ok
+  RFC 4493 example 4   len 64  51f0bebf7e3b9d92fc49741779363cfe  ok
+  random keys, 0..64-byte messages: 1000/1000 device CMAC == OpenSSL CMAC (0 errors)
+selftest PASS
+CASE interrupted
+authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
+decrypting on vcrypto (tag hw)
+    2 MiB decrypted
+vcota: install failed (I/O), current.img.part removed
+2a2aa11f3109ae4829b8807647aa9fa552a81a51ec6b667c8f1613facef8d536  current.img
+No temporary image
+CASE switched
+Installer pid=524299
+SNAP A
+devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+device status  : ready
+services       : 0x7 (cipher)
+cipher algos   : aes-cbc
+max key / req  : 64 bytes / 65536 bytes (device: 1048576)
+sessions open  : 1
+requests       : 65
+bytes          : 2162672
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+END SNAP
+STOP vcrypto-pair: index=0 pid=499724
+SNAP B
+devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
+device status  : ready
+services       : 0x7 (cipher)
+cipher algos   : aes-cbc
+max key / req  : 64 bytes / 65536 bytes (device: 1048576)
+sessions open  : 1
+requests       : 64
+bytes          : 2097152
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+END SNAP
+STOP vcrypto-pair: index=1 pid=667661
+authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
+decrypting on vcrypto (tag hw)
+    2 MiB decrypted
+    4 MiB decrypted
+    6 MiB decrypted
+installed current.img: 6291456 bytes
+SNAP A2
+devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+device status  : ready
+services       : 0x7 (cipher)
+cipher algos   : aes-cbc
+max key / req  : 64 bytes / 65536 bytes (device: 1048576)
+sessions open  : 0
+requests       : 64
+bytes          : 2031648
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+END SNAP
+c8ca2b2f2df4fb496e1e5eb2c3a99d920301056e18a2e65e4637f887b99a2ec5  current.img
+No temporary image
+CASE before
+[PASS] P1 client at priority 30: measured driver thread priority 30: requests ok=y, sent at 30, driver thread ran at 30
+[PASS] P2 client at priority 7: measured driver thread priority 7: requests ok=y, sent at 7, driver thread ran at 7
+summary: 2 pass, 0 fail
+CASE concurrent
+Clients installer=1290252 roundtrip=1015819
+SNAP BOTH
+devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+device status  : ready
+services       : 0x7 (cipher)
+cipher algos   : aes-cbc
+max key / req  : 64 bytes / 65536 bytes (device: 1048576)
+sessions open  : 2
+requests       : 995
+bytes          : 6223920
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+END SNAP
+STOP vcrypto-pair: index=0 pid=929805
+authenticated: HMAC-SHA256 ok (tag sw), 6291456-byte image
+decrypting on vcrypto (tag hw)
+    2 MiB decrypted
+    4 MiB decrypted
+    6 MiB decrypted
+installed concurrent.img: 6291456 bytes
+round trip provider: vcrypto (tag hw)
+round trip   50: ok (0 failed so far)
+round trip  100: ok (0 failed so far)
+round trip  150: ok (0 failed so far)
+round trip  200: ok (0 failed so far)
+round trip  250: ok (0 failed so far)
+250 round trips, 0 failed
+c8ca2b2f2df4fb496e1e5eb2c3a99d920301056e18a2e65e4637f887b99a2ec5  concurrent.img
+SNAP B2
+devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
+device status  : ready
+services       : 0x7 (cipher)
+cipher algos   : aes-cbc
+max key / req  : 64 bytes / 65536 bytes (device: 1048576)
+sessions open  : 0
+requests       : 2746
+bytes          : 10262400
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+END SNAP
+CASE after
+[PASS] P1 client at priority 30: measured driver thread priority 30: requests ok=y, sent at 30, driver thread ran at 30
+[PASS] P2 client at priority 7: measured driver thread priority 7: requests ok=y, sent at 7, driver thread ran at 7
+summary: 2 pass, 0 fail
+vcrypto-pair: index=0 pid=499724
+Killed
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #1
+vcrypto-pair: index=1 pid=667661
+Killed
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #2
+vcrypto-pair: index=0 pid=929805
+Killed
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #3
+vcrypto-pair: index=1 pid=1441806
+CASE cleanup
+SNAP CLEAN
+devc-vcrypto: virtio-crypto driver for QNX OS 8.0
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+device status  : ready
+services       : 0x7 (cipher)
+cipher algos   : aes-cbc
+max key / req  : 64 bytes / 65536 bytes (device: 1048576)
+sessions open  : 0
+requests       : 0
+bytes          : 0
+errors         : 0
+END SNAP
+PAIR COMPLETE

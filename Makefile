@@ -17,7 +17,7 @@ CFLAGS  += -std=gnu11 -D_QNX_SOURCE $(EXTRA_CFLAGS)
 OUT     := build/$(ARCH)
 PLUGIN_DEFS := $(if $(filter 1,$(PLUGIN_NO_KEY_CACHE)),-DVCRYPTO_NO_KEY_CACHE)
 
-DRV_SRC := driver/main.c driver/vcrypto_hw.c driver/virtio_pci.c
+DRV_SRC := driver/main.c driver/vcrypto_hw.c driver/virtio_pci.c driver/startup_test.c
 DRV_HDR := driver/virtio.h driver/vcrypto_hw.h driver/log.h include/vcrypto.h
 
 all: $(OUT)/devc-vcrypto $(OUT)/vctest $(OUT)/qcrypto-vcrypto.so $(OUT)/vcdemo $(OUT)/vcadv $(OUT)/vccombo $(OUT)/vcfuzz $(OUT)/vcota $(OUT)/vcguard $(OUT)/vcabuse $(OUT)/vcbench $(OUT)/vcsecoc
@@ -28,21 +28,38 @@ $(OUT):
 $(OUT)/devc-vcrypto: $(DRV_SRC) $(DRV_HDR) Makefile | $(OUT)
 	$(CC) $(CFLAGS) -o $@ $(DRV_SRC) -lpci -lslog2
 
+# These executables are for a separate, disposable QEMU image only.
+LAB := build/admission/$(ARCH)
+.PHONY: admission-tests
+admission-tests: $(OUT)/devc-vcrypto $(OUT)/vcota $(LAB)/vc-fault $(LAB)/vc-stream $(LAB)/vc-stage-fault
+
+$(LAB)/vc-stage-fault: tools/vcota.c tools/vcota2.c tools/vcota2.h include/vcrypto.h tools/vcprovider.h tests/ota-stage-fault.c Makefile | $(LAB)
+	$(CC) $(CFLAGS) -o $@ tools/vcota.c tools/vcota2.c tests/ota-stage-fault.c -Wl,--wrap=fsync -lqcrypto -lcrypto
+
+$(LAB):
+	mkdir -p $@
+
+$(LAB)/vc-fault: $(DRV_SRC) $(DRV_HDR) tests/admission-fault.c Makefile | $(LAB)
+	$(CC) $(CFLAGS) -o $@ $(DRV_SRC) tests/admission-fault.c -Wl,--wrap=MsgReplyv -Wl,--wrap=vcrypto_hw_cipher -lpci -lslog2
+
+$(LAB)/vc-stream: tests/admission-stream.c tools/vcprovider.h Makefile | $(LAB)
+	$(CC) $(CFLAGS) -o $@ tests/admission-stream.c -lqcrypto
+
 $(OUT)/vctest: tools/vctest.c include/vcrypto.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) -o $@ tools/vctest.c -lcrypto
 
 $(OUT)/qcrypto-vcrypto.so: plugin/qcrypto_vcrypto.c include/vcrypto.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) $(PLUGIN_DEFS) -shared -fPIC -o $@ plugin/qcrypto_vcrypto.c -Wl,--whole-archive -lqcrypto_pluginS -Wl,--no-whole-archive -lqcrypto
 
-$(OUT)/vcdemo: tools/vcdemo.c Makefile | $(OUT)
+$(OUT)/vcdemo: tools/vcdemo.c tools/vcprovider.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) -o $@ tools/vcdemo.c -lqcrypto
 
 # OTA update use case: verify (HMAC, software) then decrypt on the device
-$(OUT)/vcota: tools/vcota.c Makefile | $(OUT)
-	$(CC) $(CFLAGS) -o $@ tools/vcota.c -lqcrypto
+$(OUT)/vcota: tools/vcota.c tools/vcota2.c tools/vcota2.h include/vcrypto.h tools/vcprovider.h Makefile | $(OUT)
+	$(CC) $(CFLAGS) -o $@ tools/vcota.c tools/vcota2.c -lqcrypto -lcrypto
 
 # SecOC-style message authentication demo: AES-CMAC composed from the device's AES-CBC
-$(OUT)/vcsecoc: tools/vcsecoc.c Makefile | $(OUT)
+$(OUT)/vcsecoc: tools/vcsecoc.c tools/vcprovider.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) -o $@ tools/vcsecoc.c -lqcrypto -lcrypto -lsocket
 
 # adversarial regression tests (malformed requests, session abuse, concurrency, combine messages)

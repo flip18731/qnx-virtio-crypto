@@ -15,7 +15,7 @@ mkqnx6fs -q /dev/hd0 >/dev/null
 mount -o sync=ignore -t qnx6 /dev/hd0 /data
 mkdir -p /data/var/tmp/vc /data/var/etc /data/home/root
 cd /proc/boot
-cp devc-vcrypto vctest vcadv vccombo vcfuzz vcdemo vcota vcguard vcabuse qcrypto-vcrypto.so vcrypto-supervise.sh /tmp/vc/
+cp devc-vcrypto vctest vcadv vccombo vcfuzz vcdemo vcota vcsecoc vcguard vcabuse qcrypto-vcrypto.so vcrypto-supervise.sh /tmp/vc/
 cp vcrypto-qcrypto.conf /tmp/vc/qcrypto.conf
 waitfor /dev/random 5
 echo "vcrypto-qnx: /tmp/vc ready (RAM disk)"

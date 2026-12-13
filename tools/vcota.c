@@ -1,10 +1,11 @@
 /*
  * vcota - an over-the-air (OTA) update use case on top of the standard qcrypto API.
  *
- * A build server seals an update image; the ECU verifies and decrypts it on
- * the virtio-crypto device. Which provider does the work is chosen only by
- * qcrypto.conf tags:
- *     tag "hw"  -> qcrypto-vcrypto.so  (AES-256-CBC on the device)
+ * A build server seals an update image. The ECU verifies and decrypts it.
+ * The demo configuration prefers the virtual device for AES on "hw" but
+ * also permits software at cold start. VCRYPTO_REQUIRE_DEVICE=1 requires
+ * the vcrypto AES provider before the installer creates OUT.part.
+ *     tag "hw"  -> prefer qcrypto-vcrypto.so for AES-256-CBC
  *     tag "sw"  -> qcrypto-openssl-3.so (HMAC-SHA256, SHA-256, and the build server's encryption)
  *
  *   vcota keygen KEYS                  64 random bytes: AES-256 key + HMAC key
@@ -40,6 +41,8 @@
 #include <qcrypto/qcrypto.h>
 #include <qcrypto/qcrypto_error.h>
 #include <qcrypto/qcrypto_keys.h>
+#include "vcprovider.h"
+#include "vcota2.h"
 
 #define CHUNK   (64 * 1024)
 #define HDRLEN  32
@@ -124,7 +127,7 @@ static int cmd_seal(const char *keys, const char *in, const char *out)
     FILE *fi = fopen(in, "rb"), *fo = fi ? fopen(out, "wb") : NULL;
     if (!fi || !fo) { if (fi) fclose(fi); return die(fi ? out : in, 0); }
     struct stat st;
-    fstat(fileno(fi), &st);
+    if (fstat(fileno(fi), &st)) return die(in, 0);
 
     memcpy(hdr, MAGIC, 8);
     put64(hdr + 8, (uint64_t)st.st_size);
@@ -147,15 +150,16 @@ static int cmd_seal(const char *keys, const char *in, const char *out)
     while ((n = fread(buf, 1, sizeof(buf), fi)) > 0) {
         o = sizeof(ct);
         if ((r = qcrypto_cipher_encrypt(c, buf, n, ct, &o))) return die("encrypt", r);
-        qcrypto_mac_update(m, ct, o);
+        if ((r = qcrypto_mac_update(m, ct, o))) return die("seal hmac", r);
         fwrite(ct, 1, o, fo);
     }
+    if (ferror(fi)) return die(in, 0);
     o = sizeof(ct);
     if ((r = qcrypto_cipher_final(c, ct, &o))) return die("encrypt final", r);
-    qcrypto_mac_update(m, ct, o);
+    if ((r = qcrypto_mac_update(m, ct, o))) return die("seal hmac", r);
     fwrite(ct, 1, o, fo);
     size_t ml = sizeof(mac);
-    if ((r = qcrypto_mac_final(m, mac, &ml))) return die("hmac", r);
+    if ((r = qcrypto_mac_final(m, mac, &ml)) || ml != MACLEN) return die("hmac", r ? r : QCRYPTO_R_ALG_ERROR);
     fwrite(mac, 1, MACLEN, fo);
     int bad = ferror(fo);
     fclose(fi);
@@ -177,7 +181,7 @@ static int cmd_install(const char *keys, const char *in, const char *out)
     FILE *fi = fopen(in, "rb");
     if (!fi) return die(in, 0);
     struct stat st;
-    fstat(fileno(fi), &st);
+    if (fstat(fileno(fi), &st)) return die(in, 0);
     if (st.st_size < HDRLEN + 16 + MACLEN || fread(hdr, 1, HDRLEN, fi) != HDRLEN || memcmp(hdr, MAGIC, 8)) {
         fprintf(stderr, "vcota: %s: not a sealed update\n", in);
         return 1;
@@ -199,12 +203,12 @@ static int cmd_install(const char *keys, const char *in, const char *out)
     for (uint64_t left = body; left; ) {
         size_t n = left < sizeof(buf) ? (size_t)left : sizeof(buf);
         if (fread(buf, 1, n, fi) != n) return die(in, 0);
-        qcrypto_mac_update(m, buf, n);
+        if ((r = qcrypto_mac_update(m, buf, n))) return die("verify hmac", r);
         left -= n;
     }
     size_t ml = sizeof(want);
     if (fread(mac, 1, MACLEN, fi) != MACLEN || (r = qcrypto_mac_final(m, want, &ml))) return die("hmac", r);
-    if (!ct_equal(mac, want, MACLEN)) {
+    if (ml != MACLEN || !ct_equal(mac, want, MACLEN)) {
         printf("REJECTED: authentication failed, the image was modified. Nothing was written.\n");
         return 2;
     }
@@ -212,11 +216,10 @@ static int cmd_install(const char *keys, const char *in, const char *out)
     fflush(stdout);
 
     /* 2. decrypt on the device into OUT.part */
-    snprintf(part, sizeof(part), "%s.part", out);
-    FILE *fo = fopen(part, "wb");
-    if (!fo) return die(part, 0);
-    r = key_open(&dk, "hw", k, 32);
-    if (!r) r = qcrypto_cipher_request("aes-256-cbc", "hw", 0, &c);
+    int plen = snprintf(part, sizeof(part), "%s.part", out);
+    if (plen < 0 || (size_t)plen >= sizeof(part)) return die("output path too long", QCRYPTO_R_EINVAL);
+    r = vc_request_aes("aes-256-cbc", "hw", &c);
+    if (!r) r = key_open(&dk, "hw", k, 32);
     qcrypto_cipher_args_t a = { .action = QCRYPTO_CIPHER_DECRYPT, .iv = hdr + 16, .ivsize = 16,
                                 .padding = QCRYPTO_CIPHER_PADDING_PKCS7 };
     if (!r) r = qcrypto_cipher_init(c, dk.key, &a);
@@ -224,7 +227,9 @@ static int cmd_install(const char *keys, const char *in, const char *out)
     if (!r) r = qcrypto_mac_request("hmac-sha256", "sw", 0, &m2);
     if (!r) r = qcrypto_mac_init(m2, mk.key);
     if (!r) r = qcrypto_mac_update(m2, hdr, HDRLEN);
-    if (r) { fclose(fo); unlink(part); return die("decrypt setup (is devc-vcrypto running?)", r); }
+    if (r) return die("decrypt setup (is devc-vcrypto running?)", r);
+    FILE *fo = fopen(part, "wb");
+    if (!fo) return die(part, 0);
     printf("decrypting on %s (tag hw)\n", qcrypto_plugin_name(c));
     fflush(stdout);
     if (fseek(fi, HDRLEN, SEEK_SET)) r = -1;
@@ -236,7 +241,7 @@ static int cmd_install(const char *keys, const char *in, const char *out)
     for (uint64_t left = body; left && !r; ) {
         size_t n = left < sizeof(buf) ? (size_t)left : sizeof(buf);
         if (fread(buf, 1, n, fi) != n) { r = -1; break; }
-        qcrypto_mac_update(m2, buf, n);
+        if ((r = qcrypto_mac_update(m2, buf, n))) break;
         o = sizeof(pt);
         if ((r = qcrypto_cipher_decrypt(c, buf, n, pt, &o))) break;
         fwrite(pt, 1, o, fo);
@@ -259,7 +264,7 @@ static int cmd_install(const char *keys, const char *in, const char *out)
         uint8_t mac2[MACLEN], want2[MACLEN];
         size_t ml2 = sizeof(want2);
         if (fread(mac2, 1, MACLEN, fi) != MACLEN || (r = qcrypto_mac_final(m2, want2, &ml2))) { if (!r) r = -1; }
-        else changed = !ct_equal(mac2, want2, MACLEN) || !ct_equal(mac2, mac, MACLEN);
+        else changed = ml2 != MACLEN || !ct_equal(mac2, want2, MACLEN) || !ct_equal(mac2, mac, MACLEN);
     }
     /* the image must be on stable storage before it gets its real name */
     int bad = ferror(fo) || fflush(fo) || fsync(fileno(fo));
@@ -294,11 +299,15 @@ static int cmd_sha256(const char *path)
     FILE *f = fopen(path, "rb");
     if (!f) return die(path, 0);
     size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) qcrypto_digest_update(d, buf, n);
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        r = qcrypto_digest_update(d, buf, n);
+        if (r) return die("sha256 update", r);
+    }
+    if (ferror(f)) return die(path, 0);
     fclose(f);
     uint8_t h[32];
     size_t hl = sizeof(h);
-    if ((r = qcrypto_digest_final(d, h, &hl))) return die("sha256", r);
+    if ((r = qcrypto_digest_final(d, h, &hl)) || hl != sizeof(h)) return die("sha256", r ? r : QCRYPTO_R_ALG_ERROR);
     for (size_t i = 0; i < hl; i++) printf("%02x", h[i]);
     printf("  %s\n", path);
     qcrypto_release_ctx(d);
@@ -307,6 +316,8 @@ static int cmd_sha256(const char *path)
 
 int main(int argc, char *argv[])
 {
+    if (argc == 5 && (!strcmp(argv[1], "seal2") || !strcmp(argv[1], "install2")))
+        return vcota2_run(!strcmp(argv[1], "seal2"), argv[2], argv[3], argv[4]);
     const char *conf = getenv("QCRYPTO_CONF") ? getenv("QCRYPTO_CONF") : "./qcrypto.conf";
     int r = qcrypto_set_config_path(conf);
     r = r ? r : qcrypto_init(QCRYPTO_INIT_LAZY, NULL);
@@ -316,7 +327,7 @@ int main(int argc, char *argv[])
     else if (argc == 5 && !strcmp(argv[1], "seal")) rc = cmd_seal(argv[2], argv[3], argv[4]);
     else if (argc == 5 && !strcmp(argv[1], "install")) rc = cmd_install(argv[2], argv[3], argv[4]);
     else if (argc == 3 && !strcmp(argv[1], "sha256")) rc = cmd_sha256(argv[2]);
-    else fprintf(stderr, "usage: %s keygen KEYS | seal KEYS IMAGE SEALED | install KEYS SEALED OUT | sha256 FILE\n", argv[0]);
+    else fprintf(stderr, "usage: %s keygen KEYS | seal[2] KEYS IMAGE SEALED | install[2] KEYS SEALED OUT | sha256 FILE\n", argv[0]);
     qcrypto_uninit();
     return rc;
 }

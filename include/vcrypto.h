@@ -145,6 +145,16 @@ typedef struct {
     uint32_t    flags;              /* VCRYPTO_LIMIT_* */
 } vcrypto_client_limit_t;
 
+/* A stable address within one guest, not a hardware attestation. */
+#define VCRYPTO_BUS_MMIO 1u
+#define VCRYPTO_BUS_PCI  2u
+typedef struct {
+    uint64_t address;       /* MMIO base or PCI bus:device:function packed as BDF */
+    uint32_t bus;
+    uint32_t startup_passed;
+} vcrypto_identity_t;
+
+#define DCMD_VCRYPTO_IDENTITY        __DIOF(_DCMD_MISC, 0x47, vcrypto_identity_t)
 #define DCMD_VCRYPTO_INFO            __DIOF(_DCMD_MISC, 0x40, vcrypto_info_t)
 #define DCMD_VCRYPTO_SESSION_CREATE  __DIOTF(_DCMD_MISC, 0x41, vcrypto_session_t)
 #define DCMD_VCRYPTO_SESSION_DESTROY __DIOT(_DCMD_MISC, 0x42, uint64_t)

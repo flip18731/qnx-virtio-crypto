@@ -1,0 +1,88 @@
+
+=== 10. Two ECUs, one bus: every frame authenticated on each ECU's own virtio-crypto device ===
+ECU A (sender):
+pci            : B0:D6:F0 (1af4:1054) irq 10 (interrupt service thread)
+device status  : ready
+	inet 10.77.0.1 netmask 0xffffff00 broadcast 10.77.0.255
+ECU B (receiver):
+pci            : B0:D6:F0 (1af4:1054) irq 10 (interrupt service thread)
+device status  : ready
+	inet 10.77.0.2 netmask 0xffffff00 broadcast 10.77.0.255
+AES-CMAC composed from AES-CBC on vcrypto (tag hw)
+  RFC 4493 subkey K1   fbeed618357133667c85e08f7236a8de  ok
+  RFC 4493 example 1   len  0  bb1d6929e95937287fa37d129b756746  ok
+  RFC 4493 example 2   len 16  070a16b46b4d4144f79bdd9dd04a287c  ok
+  RFC 4493 example 3   len 40  dfa66747de9ae63030ca32611497c827  ok
+  RFC 4493 example 4   len 64  51f0bebf7e3b9d92fc49741779363cfe  ok
+  random keys, 0..64-byte messages: 1000/1000 device CMAC == OpenSSL CMAC (0 errors)
+selftest PASS
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600
+RX  0x101 speed   0 km/h  fv=1    ACCEPT  (1 accepted)
+TX  0x101 speed   0 km/h  fv=1    mac=c4e6d0b63d3e6a77
+TX  0x102 brake  80 %     fv=1    mac=1958cc0256b17162
+TX  0x101 speed   5 km/h  fv=2    mac=d17ce18f0617124a
+RX  0x101 speed  25 km/h  fv=6    ACCEPT  (11 accepted)
+RX  0x101 speed  50 km/h  fv=11   ACCEPT  (21 accepted)
+RX  0x101 speed  75 km/h  fv=16   ACCEPT  (31 accepted)
+>>> attacker on the bus: reads every frame, runs as uid 200 and cannot read the key
+RX  0x101 speed 100 km/h  fv=21   ACCEPT  (41 accepted)
+Permission denied: ecu.key is not readable by uid 200
+>>> attack: forged frame, 250 km/h, guessed MAC
+RX  0x101 speed 125 km/h  fv=26   ACCEPT  (51 accepted)
+RX  0x101 speed 250 km/h  fv=29   REJECT bad MAC
+>>> attack: 250 km/h with a correct CMAC under the attacker's own key
+RX  0x102 brake   0 %     fv=28   ACCEPT  (56 accepted)
+RX  0x101 speed 110 km/h  fv=31   ACCEPT  (61 accepted)
+RX  0x101 speed 250 km/h  fv=33   REJECT bad MAC
+RX  0x101 speed 100 km/h  fv=33   ACCEPT  (65 accepted)
+RX  0x101 speed  85 km/h  fv=36   ACCEPT  (71 accepted)
+>>> ECU B: slay -s SEGV devc-vcrypto   (the receiver's driver crashes)
+RX  0x101 speed  60 km/h  fv=41   ACCEPT  (81 accepted)
+RX  0x101 speed  35 km/h  fv=46   ACCEPT  (91 accepted)
+vcrypto-supervise: devc-vcrypto exited (status 139), restart #1
+RX  0x101 speed  10 km/h  fv=51   ACCEPT  (101 accepted)
+>>> attack: a recorded frame with one payload bit flipped
+RX  0x101 speed  74 km/h  fv=55   REJECT bad MAC
+>>> attack: the first recorded frame sent again (replay)
+RX  0x101 speed  15 km/h  fv=56   ACCEPT  (111 accepted)
+RX  0x101 speed   0 km/h  fv=1    REJECT replay (fv 1 <= last 60)
+RX  0x102 brake   0 %     fv=60   ACCEPT  (120 accepted)
+RX  0x101 speed  40 km/h  fv=61   ACCEPT  (121 accepted)
+>>> ECU A: slay -s KILL devc-vcrypto   (the sender's driver is killed)
+RX  0x101 speed  65 km/h  fv=66   ACCEPT  (131 accepted)
+RX  0x101 speed  90 km/h  fv=71   ACCEPT  (141 accepted)
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #1
+RX  0x101 speed 115 km/h  fv=76   ACCEPT  (151 accepted)
+>>> ECU B: driver stopped and kept down for 5 s: frames cannot be verified
+RX  0x101 speed 120 km/h  fv=81   ACCEPT  (161 accepted)
+>>> attack: forged frame while ECU B's driver is down
+RX  0x102 brake   0 %     fv=82   DROP   crypto device unavailable, not accepted
+>>> ECU B: driver started again
+RX  0x101 speed 110 km/h  fv=83   ACCEPT  (164 accepted)
+RX  0x101 speed 250 km/h  fv=86   REJECT bad MAC
+RX  0x102 brake   0 %     fv=85   ACCEPT  (169 accepted)
+RX  0x102 brake   0 %     fv=86   ACCEPT  (171 accepted)
+RX  0x102 brake  80 %     fv=91   ACCEPT  (181 accepted)
+RX  0x102 brake   0 %     fv=96   ACCEPT  (191 accepted)
+RX  0x102 brake  80 %     fv=101  ACCEPT  (201 accepted)
+RX  0x102 brake   0 %     fv=106  ACCEPT  (211 accepted)
+RX  0x102 brake  80 %     fv=111  ACCEPT  (221 accepted)
+RX  0x102 brake   0 %     fv=116  ACCEPT  (231 accepted)
+RX  0x102 brake  80 %     fv=121  ACCEPT  (241 accepted)
+RX  0x102 brake   0 %     fv=126  ACCEPT  (251 accepted)
+RX  0x102 brake  80 %     fv=131  ACCEPT  (261 accepted)
+RX  0x102 brake   0 %     fv=136  ACCEPT  (271 accepted)
+RX  0x102 brake  80 %     fv=141  ACCEPT  (281 accepted)
+RX  0x102 brake   0 %     fv=146  ACCEPT  (291 accepted)
+---- receiver ----
+frames received : 305
+accepted 299, rejected 5 (bad MAC 4, replay 1, malformed 0, unknown id 0), dropped 1
+sender: 300 frames sent, 0 not sent
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 300, received: 300
+genuine frames accepted       : 299 / 300
+genuine frames dropped        : 1  (device unavailable: fail closed)
+attack frames rejected        : 5 / 5
+wrong verdicts                : 0
+ECU A: driver restarts in this run: 1, running now as pid 1802267
+ECU B: driver restarts in this run: 1, running now as pid 1417243

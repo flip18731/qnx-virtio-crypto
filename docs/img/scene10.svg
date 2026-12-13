@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="639" viewBox="0 0 880 639" role="img" aria-label="Scene 10: two QNX 8.0 guests as ECUs; forged, modified and replayed frames rejected while drivers crash; 0 wrong verdicts">
+<rect width="880" height="639" rx="10" fill="#0d1117"/>
+<rect width="880" height="34" rx="10" fill="#161b22"/><rect y="24" width="880" height="10" fill="#161b22"/>
+<circle cx="20" cy="17" r="6" fill="#ff5f57"/><circle cx="40" cy="17" r="6" fill="#febc2e"/><circle cx="60" cy="17" r="6" fill="#28c840"/>
+<text x="84" y="22" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="13" fill="#8b949e">ECU B (receiver), QNX OS 8.0 guest in QEMU · excerpt of evidence/ecu-run.log, lines unchanged</text>
+<g font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="14" xml:space="preserve">
+<text x="22" y="60" fill="#e3b341">&gt;&gt;&gt; attack: forged frame, 250 km/h, guessed MAC</text>
+<text x="22" y="79" fill="#56d364">RX  0x101 speed 125 km/h  fv=26   ACCEPT  (51 accepted)</text>
+<text x="22" y="98" fill="#ff7b72" font-weight="700">RX  0x101 speed 250 km/h  fv=28   REJECT bad MAC</text>
+<text x="22" y="117" fill="#6e7681">  ⋮</text>
+<text x="22" y="136" fill="#e3b341">&gt;&gt;&gt; ECU B: slay -s SEGV devc-vcrypto   (the receiver's driver crashes)</text>
+<text x="22" y="155" fill="#56d364">RX  0x101 speed  60 km/h  fv=41   ACCEPT  (81 accepted)</text>
+<text x="22" y="174" fill="#56d364">RX  0x101 speed  35 km/h  fv=46   ACCEPT  (91 accepted)</text>
+<text x="22" y="193" fill="#a5d6ff">vcrypto-supervise: devc-vcrypto exited (status 139), restart #1</text>
+<text x="22" y="212" fill="#56d364">RX  0x101 speed  10 km/h  fv=51   ACCEPT  (101 accepted)</text>
+<text x="22" y="231" fill="#6e7681">  ⋮</text>
+<text x="22" y="250" fill="#e3b341">&gt;&gt;&gt; attack: the first recorded frame sent again (replay)</text>
+<text x="22" y="269" fill="#56d364">RX  0x101 speed  40 km/h  fv=61   ACCEPT  (121 accepted)</text>
+<text x="22" y="288" fill="#ff7b72" font-weight="700">RX  0x101 speed   0 km/h  fv=1    REJECT replay (fv 1 &lt;= last 61)</text>
+<text x="22" y="307" fill="#6e7681">  ⋮</text>
+<text x="22" y="326" fill="#e3b341">&gt;&gt;&gt; ECU B: driver stopped and kept down for 5 s: frames cannot be verified</text>
+<text x="22" y="345" fill="#56d364">RX  0x101 speed 120 km/h  fv=81   ACCEPT  (161 accepted)</text>
+<text x="22" y="364" fill="#e3b341">&gt;&gt;&gt; attack: forged frame while ECU B's driver is down</text>
+<text x="22" y="383" fill="#f0883e" font-weight="700">RX  0x101 speed 105 km/h  fv=84   DROP   crypto device unavailable, not accepted</text>
+<text x="22" y="402" fill="#e3b341">&gt;&gt;&gt; ECU B: driver started again</text>
+<text x="22" y="421" fill="#56d364">RX  0x102 brake   0 %     fv=84   ACCEPT  (167 accepted)</text>
+<text x="22" y="440" fill="#56d364">RX  0x102 brake   0 %     fv=86   ACCEPT  (171 accepted)</text>
+<text x="22" y="459" fill="#ff7b72" font-weight="700">RX  0x101 speed 250 km/h  fv=89   REJECT bad MAC</text>
+<text x="22" y="478" fill="#6e7681">  ⋮</text>
+<text x="22" y="497" fill="#e6edf3">---- score (receiver's verdicts vs. the sender's own record) ----</text>
+<text x="22" y="516" fill="#e6edf3">frames sent by ECU A          : 300, received: 300</text>
+<text x="22" y="535" fill="#e6edf3">genuine frames accepted       : 299 / 300</text>
+<text x="22" y="554" fill="#e6edf3">genuine frames dropped        : 1  (device unavailable: fail closed)</text>
+<text x="22" y="573" fill="#e6edf3">attack frames rejected        : 5 / 5</text>
+<text x="22" y="592" fill="#56d364" font-weight="700">wrong verdicts                : 0</text>
+</g>
+<text x="22" y="625" font-family="ui-monospace,SFMono-Regular,Menlo,Consolas,monospace" font-size="12" fill="#8b949e">⋮ = lines left out. Full run, two more runs and hand-made malformed frames: evidence/ecu-run.log</text>
+</svg>

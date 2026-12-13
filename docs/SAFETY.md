@@ -6,9 +6,10 @@ system reacts, and the test or review that covers it. It is not a certified safe
 developed and tested under QEMU only. It is meant to show that the failure behaviour is
 designed and tested, not left to chance.
 
-**Coverage.** 47 failure modes: 35 are covered by an automated test or a logged run, 9 by code
-review or by design only (D3, D5, D8, D9, D12, P1, K1, K2, A3), 1 by a manual test (P3), and 2 are open,
-documented limits (D7, K3). The Evidence column says which.
+**Coverage.** Of 47 failure modes, 36 have an automated test or logged run, 8 rely on review
+or design for at least one part (D3, D5, D8, D9, D12, K1, K2, A3), 1 has a manual test
+(P3), and 2 remain open (D7, K3). A3 includes an untested power cut. The interrupted
+installation on a RAM disk covers only the I/O error path.
 
 Test references:
 - `demo.sh N`: scene N of [`scripts/demo.sh`](../scripts/demo.sh); the run is logged in
@@ -16,12 +17,15 @@ Test references:
 - `vcadv Mx/Sx/Cx/Rx`: a check in [`tests/adv.c`](../tests/adv.c).
 - `vccombo`: [`tests/combo.c`](../tests/combo.c).
 - `vcfuzz Fx`: an invariant of the fuzzer in [`tests/fuzz.c`](../tests/fuzz.c).
+- [Two-device test](PAIR.md) on an Arm guest with [serial output](../evidence/pair-run.log).
+  The shell supervisor restarts the driver on alternating virtual devices. QNX SLM runs
+  separately on x86_64 in scene 8.
 
 ## 1. Driver failures
 
 | # | Failure mode | Effect if unhandled | Detection | Reaction | Evidence |
 |---|---|---|---|---|---|
-| D1 | Driver crashes (`SIGSEGV`) during a request | Applications lose their crypto service | The kernel closes the driver's channel; clients get `EBADF`/`ESRCH`; the supervisor sees the exit | The supervisor (or QNX SLM, `config/slm-vcrypto.xml`) restarts the driver. The plugin reconnects, re-creates its session from its key copy and retries the request; the CBC chaining state lives in the plugin, so it is not lost | `demo.sh 4`: 200/200 round trips, 0 failed; `demo.sh 7`: OTA install across two crashes, same SHA-256; `demo.sh 8`: the same under QNX SLM |
+| D1 | Driver exits during a workload | Applications lose their crypto service | The client sees a stale connection and the supervisor observes the process exit | The supervisor restarts the driver. The default plugin retains the key and CBC state to recreate the session and retry | `demo.sh 4` completed 200 round trips, scene 7 installed a 12 MiB image with a matching digest, and scene 8 completed 150 round trips under QNX SLM. A separate [Arm lab test](ADMISSION.md) stops after AES completes and before the reply. The client verified three blocks, with block two computed twice. |
 | D2 | Driver is killed (`SIGKILL`), no clean-up code runs | Device sessions of the dead instance stay allocated in the device | The new instance cannot know the old session ids | At start-up the new instance destroys all session ids the backend could have issued ("reclaimed N stale device session(s)") | `demo.sh 4` and `demo.sh 7`, log line `reclaimed 1 stale device session(s)` |
 | D3 | Device does not complete a request | The dispatch thread blocks for ever; all clients hang | Timeout `-t` (default 5000 ms) on the completion wait | The ring state is unknown and a late DMA could corrupt the next request, so the driver exits on purpose. The supervisor starts a fresh instance, which resets the device. Clients see `ETIMEDOUT` once and reconnect | By design (`vcrypto_hw.c`); not injectable under QEMU |
 | D4 | Device reports an error status for a request | Wrong or missing output | Status byte of the virtio-crypto request | The status is returned to the client in `hdr.status`; the error counter on the status page increments; the plugin returns a qcrypto error instead of data | `vcadv M2`, `M5` |
@@ -51,8 +55,8 @@ Test references:
 
 | # | Failure mode | Effect if unhandled | Detection | Reaction | Evidence |
 |---|---|---|---|---|---|
-| P1 | Driver not running when the application starts | The application gets no cipher at all | `open("/dev/vcrypto")` fails in `plugin_init` | The plugin registers nothing; qcrypto falls through to the next plugin (OpenSSL) | Plugin code; README |
-| P2 | Driver restarts while the application holds a context | The context's session id is stale | `EBADF`/`ESRCH`/`ENOENT` from `devctl` | Reconnect for up to 3 s and retry once. A failed request changes neither IV nor output, so the retry is safe | `demo.sh 4` |
+| P1 | Driver absent at cold start or wrong provider selected | A client expecting device AES could silently use software | The sample wildcard allows OpenSSL to serve `hw`. [The client helper](../tools/vcprovider.h) checks `qcrypto_plugin_name` on the selected AES context | The default allows fallback. With `VCRYPTO_REQUIRE_DEVICE=1`, `vcota`, `vcsecoc` and `vcdemo` refuse other AES providers on `hw`. HMAC and SHA-256 remain software operations. | [Arm log](../evidence/pair-run.log) cases `fallback`, `refused`, `misrouted` and `provisioned`. The plugin name identifies the selected implementation within a trusted configuration. |
+| P2 | Driver restarts while the application holds a context | The context's session id is stale | `EBADF`/`ESRCH`/`ENOENT` from the driver call | The default plugin attempts to reconnect 150 times with 20 ms sleeps and retries the cipher request once. Calls and scheduling add time. A persistent outage returns an error. | `demo.sh 4`, [ECU drop](../evidence/ecu-run.log) and [Arm log](../evidence/pair-run.log) cases `interrupted` and `switched` |
 | P3 | Key copy in the application process is unwanted | A memory dump of the application reveals the key for longer | – | Build option `PLUGIN_NO_KEY_CACHE=1`: no key copy. After a restart the next request fails with `QCRYPTO_R_EIO` and the application re-initialises with its key | Tested by hand: one `I/O error`, then the application continues |
 
 ## 4. Key material
@@ -110,5 +114,24 @@ are covered as well:
 |---|---|---|---|
 | A1 | Update image modified in transit | Encrypt-then-MAC: the HMAC-SHA256 is checked before anything is decrypted; a mismatch is rejected | `demo.sh 7`: one flipped byte, `REJECTED`, no output file |
 | A1b | Image changed on disk after the HMAC check, before it is decrypted (time-of-check to time-of-use) | The decrypt pass computes the HMAC again over exactly the bytes it decrypts and compares it with the first; on a mismatch `OUT.part` is deleted | `demo.sh 7`: one byte changed during decryption, `REJECTED`, no output file |
-| A2 | Driver crash during the install | Transparent reconnect (P2); the result is checked by SHA-256 against the original | `demo.sh 7`: two crashes, identical SHA-256 |
-| A3 | Install aborted half-way (error, power loss) | Output goes to `OUT.part` and is renamed to `OUT` only after the last block, so a half-written image never has the real name | `vcota.c` install path |
+| A2 | Driver exits during installation | With recovery enabled, the plugin reconnects (P2). The test compares SHA-256 with the source. | Scene 7. The [Arm test](../evidence/pair-run.log) also covers A → B → A at simulated write pauses and a separate two-client run. |
+| A3 | Install aborted halfway, or power lost | The installer writes `OUT.part` and renames it after verification and a successful file sync. An I/O error removes the partial file. | In the Arm test, `interrupted` preserved the previously installed 1 MiB file and `switched` replaced it successfully. Power loss and durable flash writes remain untested. |
+
+### Additional coverage for A1 through A3
+
+The optional [VCOTA2 path](RESILIENCE.md) authenticates an in-memory package
+snapshot and checks each decrypted chunk against an authenticated digest. It
+compares two device replies until one is isolated for that installation.
+The [Arm stress run](../evidence/resilience.log) includes 100 lost replies,
+matching wrong results on both devices, a failed repair, and a change to the
+staged file after sync. The last three conditions prevented publication.
+This adds tests to the existing rows. Power loss, independent hardware failure
+domains and persistent quarantine across processes remain outside this test.
+
+### What a device switch can establish
+
+The two devices share a QEMU process. The test stops a driver process and the supervisor
+alternates device indices on restart. A session on the abandoned device can persist until
+the next initialization of that device. The guest reattaches A in `CASE cleanup` and stops
+it normally after B shuts down. Each status page counts the current driver instance's own
+sessions. Zero open sessions cannot establish erasure of keys inside either backend.

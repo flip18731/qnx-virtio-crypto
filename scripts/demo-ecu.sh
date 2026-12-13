@@ -61,9 +61,10 @@ status() {
 }
 
 run() {
+  [[ "$COUNT" =~ ^[1-9][0-9]{0,3}$ ]] && [ "$COUNT" -le 4096 ] || fail "ECU_FRAMES must be in 1..4096"
   banner "10. Two ECUs, one bus: every frame authenticated on each ECU's own virtio-crypto device"
   on $A "slay -f vcsecoc >/dev/null 2>&1; echo 'ECU A (sender):'; grep -e pci -e status /dev/vcrypto; ifconfig vtnet1 | grep 'inet 10.77'"
-  on $B "slay -f vcsecoc >/dev/null 2>&1; echo 'ECU B (receiver):'; grep -e pci -e status /dev/vcrypto; ifconfig vtnet1 | grep 'inet 10.77'; ./vcsecoc selftest 1000"
+  on $B "slay -f vcsecoc >/dev/null 2>&1; echo 'ECU B (receiver):'; grep -e pci -e status /dev/vcrypto; ifconfig vtnet1 | grep 'inet 10.77'; ./vcsecoc selftest 1000" || fail "receiver selftest failed"
   supervise $A
   supervise $B
   on $B "rm -f verdicts.bin; ./vcsecoc recv ecu.key 5600 4 10 verdicts.bin" &
@@ -76,7 +77,10 @@ run() {
   on $A "sed -n 2,4p tx.log"
   wait_sent 30 || fail "sender stopped"
   note "attacker on the bus: reads every frame, runs as uid 200 and cannot read the key"
-  on $A "on -u 200:200 cat ecu.key 2>&1 | head -1"
+  # Verify the permission boundary without printing key bytes on a bad setup.
+  on "$A" "on -u 200:200 ksh -c '[ -f ecu.key ] && [ ! -r ecu.key ]'" ||
+    fail "could not confirm that uid 200 cannot read ecu.key"
+  echo "Permission denied: ecu.key is not readable by uid 200"
   attack forge    "attack: forged frame, 250 km/h, guessed MAC"
   attack wrongkey "attack: 250 km/h with a correct CMAC under the attacker's own key"
   wait_sent 60 || fail "sender stopped"
@@ -97,20 +101,22 @@ run() {
   on $B "./vcrypto-supervise.sh -v -U 100:100 -G 101 >> sup.log 2>&1 & sleep 1"
   left=$(( COUNT - $(sent) ))
   [ $left -ge 20 ] || fail "only $left frames were left after the last fault: the run proves too little"
-  wait $tx
-  wait $rx
+  wait "$tx" || fail "sender failed"
+  wait "$rx" || fail "receiver failed"
   on $A "tail -1 tx.log"
   # score: the receiver's verdicts against the sender's own record of what it sent
   ( . scripts/env.sh
-    QNX_SSH_PORT=$A qscp "root@$QNX_SSH_HOST:$TARGET_DIR/bus.tap" build/sent.tap
-    QNX_SSH_PORT=$B qscp build/sent.tap "root@$QNX_SSH_HOST:$TARGET_DIR/sent.tap"
-    rm -f build/sent.tap ) 2>&1 | grep -v -i cygwin
+    trap 'rm -f build/sent.tap' EXIT
+    QNX_SSH_PORT=$A qscp "root@$QNX_SSH_HOST:$TARGET_DIR/bus.tap" build/sent.tap &&
+    QNX_SSH_PORT=$B qscp build/sent.tap "root@$QNX_SSH_HOST:$TARGET_DIR/sent.tap" ) 2>&1 | grep -v -i cygwin
+  [ "${PIPESTATUS[0]}" -eq 0 ] || fail "sender record transfer failed"
   out=$(on $B "./vcsecoc score sent.tap verdicts.bin")
-  echo "$out"
-  echo "$out" | grep -q "wrong verdicts *: 0"
   rc=$?
-  status $A "ECU A"
-  status $B "ECU B"
+  printf '%s\n' "$out"
+  printf '%s\n' "$out" | awk -v expected="$COUNT" -f scripts/check-ecu-score.awk || rc=1
+  status $A "ECU A" || rc=1
+  status $B "ECU B" || rc=1
+  [ "$rc" -eq 0 ] || fail "incomplete or inconsistent ECU scenario"
   return $rc
 }
 

@@ -1,6 +1,6 @@
 /*
  * vcsecoc - SecOC-style message authentication between two "ECUs", with the
- * MAC computed on the virtio-crypto device.
+ * MAC built from AES on the selected qcrypto provider.
  *
  * Demo, not AUTOSAR SecOC: the frame layout, the freshness handling and the
  * key handling are simplified (see "Limits" below). Two QNX guests play two
@@ -11,10 +11,10 @@
  *     L  = AES-CBC(K, IV=0, 0^128)        subkeys K1 = dbl(L), K2 = dbl(K1)
  *     last block: XOR K1 if complete, else pad 0x80 00.. and XOR K2
  *     T  = last block of AES-CBC(K, IV=0, M')
- * All AES work goes through the standard qcrypto API with tag "hw", so
- * qcrypto.conf routes it to qcrypto-vcrypto.so and the device. No driver or
- * plugin change is needed. selftest checks the result against the RFC 4493
- * vectors and against OpenSSL's own CMAC.
+ * Sender and receiver use the qcrypto tag "hw". The sample configuration
+ * permits software at startup. VCRYPTO_REQUIRE_DEVICE=1 rejects a cipher
+ * context whose provider is not vcrypto. selftest checks the result against
+ * the RFC 4493 vectors and OpenSSL's own CMAC.
  *
  *   vcsecoc selftest [N]                  RFC 4493 vectors + N random messages vs OpenSSL
  *   vcsecoc keygen KEYFILE                16 random bytes (AES-128 key, mode 0600)
@@ -66,6 +66,7 @@
 #include <qcrypto/qcrypto.h>
 #include <qcrypto/qcrypto_error.h>
 #include <qcrypto/qcrypto_keys.h>
+#include "vcprovider.h"
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
@@ -173,9 +174,9 @@ static void cmac_close(cmac_t *m)
 static int cmac_open(cmac_t *m, const char *tag, const uint8_t key[KEYLEN])
 {
     memset(m, 0, sizeof(*m));
-    int r = qcrypto_keygen_request("symmetric", tag, 0, &m->kctx);
+    int r = vc_request_aes("aes-128-cbc", tag, &m->c);
+    if (!r) r = qcrypto_keygen_request("symmetric", tag, 0, &m->kctx);
     if (!r) r = qcrypto_key_from_mem(m->kctx, &m->key, key, KEYLEN);
-    if (!r) r = qcrypto_cipher_request("aes-128-cbc", tag, 0, &m->c);
     uint8_t zero[BLK] = { 0 }, L[BLK];
     if (!r) r = cbc0(m, zero, BLK, L);
     if (r) { cmac_close(m); return r; }

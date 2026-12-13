@@ -15,6 +15,18 @@ mpath() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else echo
 mkdir -p "$img/local/snippets"
 sed -e "s|@BUILD@|$(mpath "$repo/build/aarch64le")|g" -e "s|@REPO@|$(mpath "$repo")|g" \
     "$repo/config/aarch64/ifs_files.custom.in" > "$img/local/snippets/ifs_files.custom"
+if [ "${VCRYPTO_ADMISSION_LAB:-0}" = 1 ]; then
+    make -C "$repo" ARCH=aarch64le admission-tests
+    cat >> "$img/local/snippets/ifs_files.custom" <<EOF
+
+[perms=0755] vc-fault=$(mpath "$repo/build/admission/aarch64le")/vc-fault
+[perms=0755] vc-stream=$(mpath "$repo/build/admission/aarch64le")/vc-stream
+[perms=0755] vc-stage-fault=$(mpath "$repo/build/admission/aarch64le")/vc-stage-fault
+[perms=0755] resilience-guest.sh=$(mpath "$repo/tests")/resilience-guest.sh
+[perms=0755] admission-guest.sh=$(mpath "$repo/tests")/admission-guest.sh
+[perms=0755] admission-launch.sh=$(mpath "$repo/tests")/admission-launch.sh
+EOF
+fi
 cp "$repo/config/aarch64/ifs_start.custom" "$img/local/snippets/ifs_start.custom"
 cd "$img"
 rm -rf output/option_files          # mkqnximage caches snippets here

@@ -32,6 +32,7 @@
 #include "log.h"
 
 #define MAX_SESSIONS_PER_OCB  64
+#define EXIT_DEVICE_REJECTED 78  /* -K only, before registration. See vcrypto-supervise.sh */
 #define MAX_SESSIONS_PER_PROC 64     /* across all fds: one client can't take the whole device */
 
 slog2_buffer_t g_slog;
@@ -376,7 +377,8 @@ static int status_text(char *buf, size_t n)
         "completions    : %llu at once, %llu woken by interrupt, %llu by the lost-interrupt watchdog, %llu by spin (-s)\n"
         "clients        : %u tracked, %u limited by a monitor, %u under a learned quota, %u untracked opens\n"
         "monitor        : %s, model version >= %u\n"
-        "uptime         : %ld s\n",
+        "uptime         : %ld s\n"
+        "startup AES-CBC: %s (%u requests, %u bytes)\n",
         where, g_dev.vp.irq, g_dev.irq_how ? g_dev.irq_how : "polled",
         (g_dev.cfg.status & 1u) ? "ready" : "NOT READY",
         g_dev.cfg.crypto_services, (g_dev.cfg.crypto_services & 1u) ? " (cipher)" : "",
@@ -390,7 +392,8 @@ static int status_text(char *buf, size_t n)
         (unsigned long long)g_dev.by_watchdog, (unsigned long long)g_dev.polled, ntracked, nlimited, nprofiled, g_untracked,
         !g_monitor_seen ? "none" : (!lost ? "polling" : g_failsafe ? "LOST (fail-safe quota in force)" : "LOST"),
         (unsigned)g_model_min,
-        (long)(now.tv_sec - g_start.tv_sec));
+        (long)(now.tv_sec - g_start.tv_sec),
+        g_dev.startup_requests ? "PASS" : "disabled", g_dev.startup_requests, g_dev.startup_bytes);
     pthread_mutex_unlock(&g_dev.lock);
     return len;
 }
@@ -444,6 +447,17 @@ static int devctl_handler(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
 {
     int rc;
     switch (msg->i.dcmd) {
+    case DCMD_VCRYPTO_IDENTITY: {
+        vcrypto_identity_t id = {0};
+        id.bus = g_dev.vp.mmio ? VCRYPTO_BUS_MMIO : VCRYPTO_BUS_PCI;
+        id.address = g_dev.vp.mmio ? (uint64_t)g_dev.vp.mmio_pa :
+            (uint64_t)((PCI_BUS(g_dev.vp.bdf) << 8) | (PCI_DEV(g_dev.vp.bdf) << 3) | PCI_FUNC(g_dev.vp.bdf));
+        id.startup_passed = g_dev.startup_requests != 0;
+        memset(&msg->o, 0, sizeof(msg->o));
+        msg->o.nbytes = sizeof(id);
+        memcpy(_DEVCTL_DATA(msg->o), &id, sizeof(id));
+        return _RESMGR_PTR(ctp, &msg->o, sizeof(msg->o) + sizeof(id));
+    }
     case DCMD_VCRYPTO_INFO: {
         vcrypto_info_t inf = {0};
         pthread_mutex_lock(&g_dev.lock);
@@ -632,7 +646,7 @@ static int devctl_checked(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
     if (dcmd != DCMD_VCRYPTO_INFO && dcmd != DCMD_VCRYPTO_SESSION_CREATE &&
         dcmd != DCMD_VCRYPTO_SESSION_DESTROY && dcmd != DCMD_VCRYPTO_CIPHER &&
         dcmd != DCMD_VCRYPTO_CLIENTS && dcmd != DCMD_VCRYPTO_CLIENT_LIMIT &&
-        dcmd != DCMD_VCRYPTO_MODEL_MIN) {
+        dcmd != DCMD_VCRYPTO_MODEL_MIN && dcmd != DCMD_VCRYPTO_IDENTITY) {
         return ENOSYS;
     }
     /* Our requests are never part of a combine message: the devctl must start
@@ -640,7 +654,8 @@ static int devctl_checked(resmgr_context_t *ctp, io_devctl_t *msg, vc_ocb_t *ocb
        in-place reply both stay inside it. */
     if (ctp->offset != 0) return EINVAL;
     /* anything that uses the device or changes state needs a descriptor opened for writing */
-    if (dcmd != DCMD_VCRYPTO_INFO && dcmd != DCMD_VCRYPTO_CLIENTS && !(ocb->hdr.ioflag & _IO_FLAG_WR)) return EBADF;
+    if (dcmd != DCMD_VCRYPTO_INFO && dcmd != DCMD_VCRYPTO_IDENTITY &&
+        dcmd != DCMD_VCRYPTO_CLIENTS && !(ocb->hdr.ioflag & _IO_FLAG_WR)) return EBADF;
 
     void *data = _DEVCTL_DATA(msg->i);
     size_t inlen = msg->i.nbytes;
@@ -743,7 +758,8 @@ static int parse_mmio(const char *arg, virtio_mmio_window_t *w)
 static void usage(const char *p)
 {
     fprintf(stderr, "usage: %s [-v] [-d] [-i index] [-M mmio] [-p path] [-U uid[:gid]] [-G uid] [-F n] [-V n] [-m mode]\n"
-                    "          [-s spins] [-t timeout_ms] [-P irq_prio]\n"
+                    "          [-s spins] [-t timeout_ms] [-P irq_prio] [-K]\n"
+                    "  -K  require AES-CBC startup checks before registering the device path\n"
                     "  -v  verbose (log to stderr as well as slog2)\n"
                     "  -d  stay in the foreground (don't daemonize)\n"
                     "  -i  index of the virtio-crypto device to use (default 0)\n"
@@ -765,7 +781,7 @@ static void usage(const char *p)
 
 int main(int argc, char *argv[])
 {
-    int opt, foreground = 0, set_ids = 0;
+    int opt, foreground = 0, set_ids = 0, check_device = 0;
     unsigned idx = 0;
     uid_t uid = 0;
     gid_t gid = 0;
@@ -773,10 +789,11 @@ int main(int argc, char *argv[])
     const char *path = VCRYPTO_PATH;
     char *end;
     g_dev.spin = 0;          /* interrupt-driven by default: no busy-waiting */
-    while ((opt = getopt(argc, argv, "vdi:M:p:U:G:F:V:m:s:t:P:")) != -1) {
+    while ((opt = getopt(argc, argv, "vdKi:M:p:U:G:F:V:m:s:t:P:")) != -1) {
         switch (opt) {
         case 'v': g_verbose = 1; break;
         case 'd': foreground = 1; break;
+        case 'K': check_device = 1; break;
         case 'i': idx = (unsigned)strtoul(optarg, NULL, 0); break;
         case 'M':
             if (parse_mmio(optarg, &g_dev.mmio) != EOK) { usage(argv[0]); return EXIT_FAILURE; }
@@ -830,10 +847,21 @@ int main(int argc, char *argv[])
     if (rc != EOK) {
         log_err("cannot initialise virtio-crypto device #%u: %s", idx, strerror(rc));
         vcrypto_hw_close(&g_dev);
+        if (check_device && rc == ENODEV) return EXIT_DEVICE_REJECTED;
         return EXIT_FAILURE;
     }
     unsigned stale = vcrypto_hw_reclaim(&g_dev, VCRYPTO_MAX_SESSIONS);
     if (stale) log_info("reclaimed %u stale device session(s) of a previous instance", stale);
+
+    if (check_device) {
+        rc = vcrypto_hw_startup_test(&g_dev);
+        if (rc != EOK) {
+            log_err("device #%u refused before registration: %s", idx, strerror(rc));
+            vcrypto_hw_close(&g_dev);
+            return EXIT_DEVICE_REJECTED;
+        }
+        log_info("device #%u startup AES-CBC passed: %u checks", idx, g_dev.startup_requests);
+    }
 
     pthread_t st;
     if ((rc = pthread_create(&st, NULL, signal_thread, &sigs)) != EOK) {

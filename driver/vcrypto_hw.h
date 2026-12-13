@@ -54,6 +54,7 @@ typedef struct {
     uint64_t            by_watchdog;/* found after a sleep that timed out: a lost interrupt,
                                        or the polling mode when no interrupt is attached */
     uint64_t            requests, bytes, errors;
+    uint32_t            startup_requests, startup_bytes; /* excluded from client counters */
     uint32_t            sessions_open;
     uint64_t            sids[VCRYPTO_MAX_SESSIONS];  /* every open device session */
     int                 irq_state;  /* 0 starting, 1 attached, -1 polling only */
@@ -70,6 +71,8 @@ void vcrypto_hw_close(vcrypto_dev_t *dev);
 /* Destroy stale device sessions 0..max_id-1 left by a previous instance;
    returns how many existed. Call once after open, before serving clients. */
 unsigned vcrypto_hw_reclaim(vcrypto_dev_t *dev, unsigned max_id);
+/* Call only before publishing the resource manager, after session reclaim. */
+int vcrypto_hw_startup_test(vcrypto_dev_t *dev);
 int  vcrypto_hw_create_session(vcrypto_dev_t *dev, uint32_t algo, uint32_t op,
                                const uint8_t *key, uint32_t keylen, uint64_t *sid);
 int  vcrypto_hw_destroy_session(vcrypto_dev_t *dev, uint64_t sid);

@@ -1,0 +1,11 @@
+QNX localhost 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
+CASE none
+vcrypto-pair: index=0 pid=258055
+devc-vcrypto: error: cannot initialise virtio-crypto device #0: No such device
+vcrypto-pair: quarantined index=0 before registration
+vcrypto-pair: index=1 pid=278535
+devc-vcrypto: error: cannot initialise virtio-crypto device #1: No such device
+vcrypto-pair: quarantined index=1 before registration
+vcrypto-pair: no qualified device
+NO DEVICE exit=78 path=absent
+ADMISSION COMPLETE

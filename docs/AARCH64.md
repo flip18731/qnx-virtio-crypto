@@ -89,6 +89,16 @@ On a full AArch64 image with sshd (for example, with `devb-virtio` installed), t
 x86_64 workflow works too: `ARCH=aarch64le scripts/dev.sh all`, and the driver starts with
 `-M qemu-virt`.
 
+## Two devices and one running installer
+
+The [paired-device experiment](PAIR.md) boots a separate diskless guest with two virtual
+crypto devices. The first time through, leave the driver offline after the installer has
+processed 2 MiB. The previous installation retains its digest. The second time through, the
+supervisor alternates devices on restart. The guest uses the same destination and verifies
+the new file against the source. Inspect [the recorded output](../evidence/pair-run.log)
+or repeat the experiment with a fresh IFS from the current sources. Older images lack
+`vcrypto-pair-test.sh`, the provider check and the paired supervisor.
+
 ## Limits of this port
 
 - Tested only under QEMU TCG. The barriers and uncached DMA memory have not been tried on

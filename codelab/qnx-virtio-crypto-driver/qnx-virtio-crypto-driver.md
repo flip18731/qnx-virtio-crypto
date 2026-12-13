@@ -200,14 +200,14 @@ shortened to `...`):
 
 ```
 mkdir -p build/x86_64
-qcc -Vgcc_ntox86_64 ...  -o build/x86_64/devc-vcrypto driver/main.c driver/vcrypto_hw.c driver/virtio_pci.c -lpci -lslog2
+qcc -Vgcc_ntox86_64 ...  -o build/x86_64/devc-vcrypto driver/main.c driver/vcrypto_hw.c driver/virtio_pci.c driver/startup_test.c -lpci -lslog2
 qcc -Vgcc_ntox86_64 ...  -o build/x86_64/vctest tools/vctest.c -lcrypto
 qcc -Vgcc_ntox86_64 ...   -shared -fPIC -o build/x86_64/qcrypto-vcrypto.so plugin/qcrypto_vcrypto.c -Wl,--whole-archive -lqcrypto_pluginS -Wl,--no-whole-archive -lqcrypto
 qcc -Vgcc_ntox86_64 ...  -o build/x86_64/vcdemo tools/vcdemo.c -lqcrypto
 qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vcadv tests/adv.c -lcrypto
 qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vccombo tests/combo.c -lcrypto
 qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vcfuzz tests/fuzz.c -lcrypto
-qcc -Vgcc_ntox86_64 ...  -o build/x86_64/vcota tools/vcota.c -lqcrypto
+qcc -Vgcc_ntox86_64 ...  -o build/x86_64/vcota tools/vcota.c tools/vcota2.c -lqcrypto -lcrypto
 qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vcguard tools/vcguard.c -lm
 qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vcabuse tests/abuse.c
 ```

@@ -1,4 +1,31 @@
-# Demo video (< 3 min)
+# The missing 105
+
+The current film follows two genuine speed messages from [the ECU recording](../evidence/ecu-run.log).
+The receiver could verify one of them. The [Arm experiment](PAIR.md) shows how a running
+installer can recover on a different virtual device. The film uses edited excerpts of QNX
+OS 8.0 output recorded in QEMU. The [paired-device log](../evidence/pair-run.log) is available
+for direct inspection. The 110-second English film includes an excerpt of the
+[serial recording](../evidence/pair-run.cast) at its original pace starting at 1:19.
+The remaining scenes show edited log excerpts with their source line numbers.
+Synthesized paper and pencil sounds accompany the English captions. There is no voiceover.
+
+Save the [standalone replay](replay.html) locally to examine the recorded events in a
+browser. The console is an AI-generated illustration. Its readouts are driven by the logs.
+The three historic ECU runs and the new Arm run are independent experiments.
+The counter check subtracts the header and HMAC from the sealed package length.
+To check a newly captured ECU transcript from the repository root, run
+`node tests/check-run.cjs complete-run.log` with the full output of one invocation of
+`scripts/demo-ecu.sh run`. The offline shell regression is `bash tests/ecu-score.sh`.
+
+The [December 13 regression](../evidence/ecu-recheck.log) was recorded after a fresh
+x86_64 build in two QEMU snapshots. It uses the new permission and score checks.
+Run `node tests/check-run.cjs evidence/ecu-recheck.log` to validate it. The dropped
+frame was a brake reading at counter 82. The 105 km/h example belongs to the first
+December 11 run. The lost frame varies with the progress of the sender.
+
+## Previous film and its renderer
+
+The instructions below refer to the earlier 2 minute 57 second version.
 
 The video is rendered, not screen-recorded: [`video/render.html`](../video/render.html) plays
 back terminal output that was recorded on the QNX target (`video/rec/*.tsv`, one line per

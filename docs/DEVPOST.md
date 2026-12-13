@@ -7,8 +7,28 @@ form are at the end of this file.
 
 ## Tagline (one line)
 
-A virtio-crypto driver for QNX OS 8.0: virtual machines use the host's crypto engine through the
-standard device, and keep working while the driver itself is crashed and restarted. Tested in QEMU.
+A virtio-crypto driver for QNX 8.0 virtual machines. Two genuine messages said 105 km/h: why did my receiver drop one?
+
+## What happened
+
+The receiver verified the first reading at counter 32. At counter 84, I kept its crypto driver
+offline. The receiver discarded a genuine reading because it could no longer verify it.
+I checked those decisions against the sender's own record. In each of three runs the receiver
+accepted 299 of 300 genuine messages and rejected all five test attacks. Only the first run
+lost that particular speed message. The other two dropped a brake message.
+After tightening the scorer, I [ran the pair again](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-recheck.log).
+The result was again 299 accepted, one dropped and all five test attacks rejected.
+
+An installer can wait. In a separate Arm guest I first interrupted an update without a restart.
+The installer removed its partial file and the previous 1 MiB installation retained its digest.
+I retried the same update with two virtual devices behind one QNX resource manager path.
+I stopped the driver twice. My supervisor switched devices A → B → A. The same installer
+finished and all 6 MiB matched the source.
+
+The [three byte counters](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/PAIR.md)
+add up to 6,291,472 bytes, exactly the ciphertext length including padding. A separate
+test switched devices while an installer and a second client both used vcrypto.
+The installation matched its input and the client completed 250 round trips without an error.
 
 ## The problem
 
@@ -26,9 +46,14 @@ crashing driver takes the whole system down.
 - **`qcrypto-vcrypto.so`**, a plugin for QNX's own crypto library, qcrypto. Unchanged
   applications get AES from the device; one line in `qcrypto.conf` decides which programs use
   it (an application that asks for no tag is matched by its program name).
-- **Crash recovery.** The driver can be killed in the middle of a request. QNX SLM (or a small
-  supervisor) restarts it, the new instance cleans up the device, and the plugin reconnects.
-  In every crash scene of the demo the application saw no failed operation.
+- **Recovery.** The default plugin keeps a local key copy and CBC state to recreate a session.
+  The Arm supervisor changes device index when its child exits. The test stops the driver at
+  progress milestones during simulated flash writes. QNX SLM runs in a separate experiment
+  with 150 successful round trips. Longer outages can still cause an application error.
+- **Provider selection.** During a cold start I requested the tag `hw` and got OpenSSL.
+  With `VCRYPTO_REQUIRE_DEVICE=1` the demo clients now check the actual AES provider on the
+  selected context. A different provider stops the installation before the output is opened.
+  SHA-256 and HMAC still run in software.
 - **A real use case, `vcota`.** An OTA update image is authenticated (HMAC-SHA256), decrypted
   on the device and installed atomically, while the driver is killed twice. The installed image
   is bit-exact. A tampered image is rejected before anything is decrypted.
@@ -62,18 +87,19 @@ Repository: https://github.com/flip18731/qnx-virtio-crypto. The scene numbers re
 
 | What you want to check | Where | Time needed |
 |---|---|---|
-| It runs on QNX 8.0 and finds the device | Video chapter 01; scene 1 | 1 min |
+| Did two devices really process the update? | [Serial output](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/pair-run.log) and `node tests/check-pair.cjs` from the repository root | 1 min |
+| It runs on QNX 8.0 and finds the device | Scene 1 in the recorded demo log | 1 min |
 | Correct crypto | NIST SP 800-38A vectors and 75 random requests == OpenSSL: scene 2 | 1 min |
 | Unchanged apps use it through qcrypto | 12/12 hw == sw checks, one line in `qcrypto.conf`: scene 3 | 1 min |
 | Survives driver crashes | `SIGSEGV` and `SIGKILL` under load, 200/200 correct: scene 4; OTA install across two crashes, same SHA-256: scene 7 | 2 min |
 | Real-time behaviour | Completions woken by interrupt (counters on the status page); priority inheritance measured: a client at priority 30 is served by a driver thread at 30, one at 7 at 7: scene 5 | 1 min |
-| Hostile clients cannot break it | 86 adversarial checks; 1 000 000 fuzzed messages: scene 6, [`evidence/fuzz-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/fuzz-run.log) | 2 min |
+| Client input checks | 86 adversarial checks and 1,000,000 fuzzed messages in scene 6, [`evidence/fuzz-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/fuzz-run.log) | 2 min |
 | Secured messages between two ECUs | Two QEMU guests: 299/300 genuine frames accepted, 1 dropped while the device was down (fail closed), 5/5 attacks rejected, 0 wrong verdicts while the drivers on both ECUs are killed (3 logged runs); CMAC matches the RFC 4493 vectors and OpenSSL: [`evidence/ecu-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/ecu-run.log), [`scripts/demo-ecu.sh`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/scripts/demo-ecu.sh) | 2 min |
 | Production start-up | QNX SLM starts, monitors and restarts it: [`config/slm-vcrypto.xml`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/config/slm-vcrypto.xml), scene 8; mkqnximage option `--vcrypto=yes` (option script tested; a full image build with it was not run) | 3 min |
 | Runs on AArch64 too | [`evidence/aarch64-run.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/aarch64-run.log), [`docs/AARCH64.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AARCH64.md) | 2 min |
-| Failure behaviour is designed | [`docs/SAFETY.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/SAFETY.md): 47 failure modes with detection and reaction; 35 covered by an automated test or a logged run, the rest by review (named in the table) | 5 min |
+| Failure analysis | [`docs/SAFETY.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/SAFETY.md) lists 47 failure modes. Of these, 36 have automated tests or recorded runs. | 5 min |
 | The optional learned guard | Abuse inside the quotas contained, no normal process limited; a new client during hoarding: 2 failed tests without the guard, 0 with it: [`docs/AI.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AI.md), [`evidence/vcguard/`](https://github.com/flip18731/qnx-virtio-crypto/tree/main/evidence/vcguard) | 5 min |
-| Code | About 7 000 lines of C, `-Wall -Wextra -Wshadow` without warnings ([`evidence/build.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/build.log)), Apache-2.0 | 10 min |
+| Code | About 7 700 lines of C, `-Wall -Wextra -Wshadow` without warnings ([`evidence/build.log`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/evidence/build.log)), Apache-2.0 | 10 min |
 | Build it yourself | README "Quick start": `scripts/dev.sh build`, `deploy`, `scripts/demo.sh` | 15 min |
 | Learn it step by step | [Codelab](https://github.com/flip18731/qnx-virtio-crypto/blob/main/codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md): from an empty folder to the driver running, then through libpci, DMA, virtqueue, interrupt thread, resource manager, least privilege and a deliberate crash; every output is from a real run | 90 min |
 
@@ -169,8 +195,10 @@ It is not better than simple rules across the board, and a client that behaves l
 legitimate application is not detected. All numbers, baselines and blind spots:
 [`docs/AI.md`](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AI.md).
 
-AI tools were also used during development (code review and writing assistance). All code was
-built and every result was run on QNX.
+Claude and Codex assisted with development, review, test automation, documentation and the
+demo. The film combines annotated QNX logs with a timed serial recording from QEMU. The
+optional offline viewer uses an AI-generated instrument illustration. The guest experiments
+ran in QEMU. The log checks, rendering and browser tests run on the host.
 
 ## Challenges
 
@@ -201,7 +229,7 @@ built and every result was run on QNX.
 
 - A complete path from an unchanged qcrypto application to a virtual crypto device on QNX 8.0,
   on two architectures.
-- No failed application operation across driver crashes, shown live.
+- A 6 MiB installation recovered across two driver stops using two virtual devices.
 - Two ECUs exchanging authenticated frames, with every attack rejected while both drivers are
   killed.
 - 1 000 000 fuzzed messages without a crash, hang, leak or wrong result.
@@ -227,8 +255,8 @@ boundaries, and priority inheritance comes with it.
 ## Built with
 
 C, QNX SDP 8.0, QNX OS 8.0, qcrypto, libpci, resource manager framework, SLM, mkqnximage,
-on-device machine learning (autoencoder, Mahalanobis), QEMU, virtio-crypto, OpenSSL (test
-oracle only).
+on-device machine learning (autoencoder, Mahalanobis), QEMU, virtio-crypto, OpenSSL
+(software provider and test oracle), Node.js.
 
 ---
 
@@ -241,9 +269,9 @@ oracle only).
   Enter the URL of that pull request in the Best Codelab/Tutorial field. The same file is in this
   repository: codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md. Best use of
   QNX-specific Technologies needs no extra field.
-- Video: public on YouTube, under 3 minutes. Its terminal output is real output recorded on
-  QNX OS 8.0 in QEMU and played back; the video says so on its title card (see `docs/DEMO.md`).
-- Image gallery: architecture frame first, then frames of the video (see `docs/DEMO.md`).
+- Use the 1 minute 50 second English cut of The missing 105. The serial excerpt preserves
+  the order and pacing of the Arm guest output. Other sections are annotated log excerpts.
+- Lead the gallery with the two 105 km/h records, then show the three device addresses and counters.
 - Timing: only measurements of this driver (`evidence/bench-run.log`), never of QNX itself
   and no comparison with QNX's software crypto (licence s. 4.6(i); the organisers' forum answer:
   https://qnx.devpost.com/forum_topics/45882-can-hackathon-entries-publish-latency-measurements-made-on-qnx-8-0).

@@ -1,0 +1,54 @@
+QNX localhost 8.0.0 2026/10/30-09:09:47EDT QEMU_virt aarch64le
+CASE healthy
+CONTROL without supervisor
+CLIENT pid=258059 provider=vcrypto
+CLIENT block=1 matches NIST
+CLIENT failed block=2 error=-5 verified=1
+LAB lost reply: completed=2 bytes=32 replied=1
+END CONTROL
+SNAP initial
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+sessions open  : 0
+requests       : 0
+bytes          : 0
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+CLIENT pid=348171 provider=vcrypto
+CLIENT block=1 matches NIST
+CLIENT block=2 matches NIST
+CLIENT block=3 matches NIST
+CLIENT pid=348171 verified=3 bytes=48
+SNAP recovered
+virtio-mmio    : 0xa003e00 irq 79 (interrupt service thread)
+sessions open  : 0
+requests       : 2
+bytes          : 32
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+SNAP next
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+sessions open  : 0
+requests       : 0
+bytes          : 0
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+CLIENT pid=585739 provider=vcrypto
+CLIENT block=1 matches NIST
+CLIENT block=2 matches NIST
+CLIENT block=3 matches NIST
+CLIENT pid=585739 verified=3 bytes=48
+SNAP final
+virtio-mmio    : 0xa003c00 irq 78 (interrupt service thread)
+sessions open  : 0
+requests       : 3
+bytes          : 48
+errors         : 0
+startup AES-CBC: PASS (6 requests, 192 bytes)
+vcrypto-pair: index=0 pid=303116
+LAB lost reply: completed=2 bytes=32 replied=1
+vcrypto-supervise: devc-vcrypto exited (status 77), restart #1
+vcrypto-pair: index=1 pid=380940
+Killed
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #2
+vcrypto-pair: index=0 pid=548876
+ADMISSION COMPLETE

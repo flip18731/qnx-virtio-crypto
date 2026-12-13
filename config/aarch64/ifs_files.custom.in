@@ -40,10 +40,12 @@ usr/lib/libssl.so.3
 [perms=0755] vccombo=@BUILD@/vccombo
 [perms=0755] vcdemo=@BUILD@/vcdemo
 [perms=0755] vcota=@BUILD@/vcota
+[perms=0755] vcsecoc=@BUILD@/vcsecoc
 [perms=0755] vcguard=@BUILD@/vcguard
 [perms=0755] vcabuse=@BUILD@/vcabuse
 
 qcrypto-vcrypto.so=@BUILD@/qcrypto-vcrypto.so
 [perms=0755] vcrypto-supervise.sh=@REPO@/scripts/vcrypto-supervise.sh
+[perms=0755] vcrypto-pair-test.sh=@REPO@/tests/pair-guest.sh
 vcrypto-qcrypto.conf=@REPO@/qcrypto.conf
 [perms=0755] vcrypto-ramdisk.sh=@REPO@/config/aarch64/vcrypto-ramdisk.sh

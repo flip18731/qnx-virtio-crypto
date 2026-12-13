@@ -4,6 +4,37 @@
 
 **QNX Global Hackathon 2026 · Category: Low-level Software · Licence: Apache-2.0**
 
+**In one sentence:** QNX guests on a shared vehicle computer get the host's crypto engine through
+the standard virtio-crypto device, with no application changes, and a crash of the crypto
+driver costs a restart, never a wrong result.
+
+**Two genuine messages said 105 km/h. Why did the receiver drop one?** At counter 32 the
+receiver verified the speed. At counter 84 its crypto driver was offline, so it discarded a
+reading it could not verify instead of trusting it. Both lines are in
+[the receiver log](evidence/ecu-run.log#L37-L66). To step through the story, save
+[the offline replay](docs/replay.html) and open it in a browser (the instrument is an
+AI-generated illustration; every value on it comes from the QNX logs).
+
+<p align="center"><img src="docs/img/scene10.svg" alt="Scene 10 terminal output: forged, modified and replayed frames are rejected while the drivers crash; 299 of 300 genuine frames accepted, 1 dropped while the device was down, 0 wrong verdicts" width="760"></p>
+<p align="center"><sub>Scene 10: two QNX 8.0 guests in QEMU act as two ECUs. Each frame is authenticated with
+AES-CMAC on each guest's own virtio-crypto device. Real output (excerpt, lines unchanged) from
+<a href="evidence/ecu-run.log">evidence/ecu-run.log</a>.</sub></p>
+
+**Check it in 6 minutes**
+
+| | What | Where | Time |
+|---|---|---|---|
+| 1 | Two ECUs: attacks rejected while both drivers crash, scored against the sender's own record | [`evidence/ecu-run.log`](evidence/ecu-run.log) | 1 min |
+| 2 | An OTA update installed while the driver is killed twice: same SHA-256, a tampered copy rejected | [`evidence/demo-run.log`](evidence/demo-run.log), scene 7 | 1 min |
+| 3 | Two virtual devices behind one `/dev/vcrypto`: the driver is stopped twice during a 6 MiB update, the supervisor switches A → B → A, the byte counters add up to the ciphertext | [docs/PAIR.md](docs/PAIR.md); check offline with `node tests/check-pair.cjs` | 1 min |
+| 4 | A device that answers wrongly: a startup self-test refuses a device with one flipped bit; a dual-device installer catches a wrong answer reported as success | [docs/ADMISSION.md](docs/ADMISSION.md), [docs/RESILIENCE.md](docs/RESILIENCE.md); `node tests/check-admission.cjs`, `node tests/check-resilience.cjs` | 1 min |
+| 5 | 1,000,000 hostile messages: 0 crashes, 0 hangs, 0 leaked device sessions | [`evidence/fuzz-run.log`](evidence/fuzz-run.log) | 30 s |
+| 6 | The code behind it: interrupt thread, reconnect after a restart, the frame check | [Code tour](#code-tour) | 1 min |
+| 7 | What is not tested | [Limitations](#limitations) | 30 s |
+
+The `node tests/check-*.cjs` scripts need only Node.js 20+, no QNX SDK. They check that the saved
+logs are complete and consistent; re-running the experiments needs QNX and QEMU.
+
 **The problem.** Cars now run several operating systems as virtual machines on one chip. The
 crypto engine belongs to the host, but the guests need it too: for signed and encrypted
 updates, for secure messages, for TLS. The standard way to pass a crypto engine into a VM is the
@@ -56,7 +87,8 @@ It is a working building block, not a production automotive service:
 | Hostile clients | 86 adversarial checks; 1 000 000 fuzzed messages: 0 crashes, 0 hangs, 0 leaked device sessions, all oracle checks correct | scene 6, [`evidence/fuzz-run.log`](evidence/fuzz-run.log) |
 | Two architectures | Same source on aarch64le (QEMU `virt`) over a new virtio-mmio transport | [`evidence/aarch64-run.log`](evidence/aarch64-run.log), [docs/AARCH64.md](docs/AARCH64.md) |
 | Optional learned guard | Contains abuse that stays inside the quotas (churn, hoarding, id probing, descriptor abuse, priority abuse); no normal process limited. A new client during hoarding: 2 failed known-answer tests without it, 0 with it. Only a little better than simple rules plus a z-score combined | [docs/AI.md](docs/AI.md), [`evidence/vcguard/`](evidence/vcguard/) |
-| Designed failure behaviour | 47 failure modes with detection and reaction; 35 covered by an automated test or a logged run, the rest by review (named in the table) | [docs/SAFETY.md](docs/SAFETY.md) |
+| Device switching and provider selection | Two virtual devices in one Arm guest, optional strict AES provider selection, a full previous installation preserved on failure and 250 successful round trips in a separate concurrent test | [docs/PAIR.md](docs/PAIR.md) |
+| Designed failure behaviour | Of 47 failure modes, 36 have automated tests or recorded runs. The table identifies the remaining reviews, manual test and open limits. | [docs/SAFETY.md](docs/SAFETY.md) |
 
 **New to QNX drivers?** The [codelab](codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md)
 (in the format of the official QNX codelabs) takes you from an empty folder to this driver running
@@ -203,7 +235,7 @@ How each one maps to code: [table below](#why-this-is-a-qnx-driver-not-just-a-li
 | [`tools/vcguard.c`](tools/vcguard.c) | `cmd_train`, `score_ens`, `canaries` | on-target training, the ensemble score, the canary gate |
 | | `contain`, `set_limit` | tighten-only containment through `DCMD_VCRYPTO_CLIENT_LIMIT` |
 
-There are about 7 000 lines of C: 2 800 in the driver, the plugin and the ABI header, and the
+There are about 7 700 lines of C: 2 900 in the driver, the plugin and the ABI header, and the
 rest in the tools and tests. The build uses `-Wall -Wextra -Wshadow` and has no warnings.
 
 ## Quick start
@@ -483,6 +515,7 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
 | `-P prio` | interrupt thread priority (default 63) |
 | `-i n` / `-p path` | n-th virtio-crypto device / path to register |
 | `-M qemu-virt` | virtio-mmio windows of the QEMU `virt` machine (AArch64) |
+| `-K` | require six AES-CBC known-answer checks before registering the device. [Checked pair mode](docs/ADMISSION.md) enables this on every restart. |
 
 **System-wide installation:**
 1. Copy `qcrypto-vcrypto.so` next to the other qcrypto plugins.
@@ -510,7 +543,7 @@ Details, all numbers and the reproduction steps: [docs/AI.md](docs/AI.md) and
 | `codelab/` | [the codelab](codelab/qnx-virtio-crypto-driver/qnx-virtio-crypto-driver.md), in the Markdown format of the QNX codelabs repository |
 | `docs/` | [SAFETY](docs/SAFETY.md), [AI](docs/AI.md), [MODEL_CARD](docs/MODEL_CARD.md), [AARCH64](docs/AARCH64.md), [DEMO](docs/DEMO.md) (video script), [DEVPOST](docs/DEVPOST.md) (submission text) |
 | `evidence/` | logs of the demo, two-ECU, fuzz, AArch64 and vcguard runs that back the results above |
-| `video/` | the demo video is rendered from the recorded terminal output in `video/rec/` |
+| `video/` | Earlier film and renderer. [The missing 105](docs/DEMO.md) uses the ECU log and the [Arm serial recording](evidence/pair-run.cast). |
 
 ## Limitations
 
