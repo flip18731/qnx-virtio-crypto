@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>devc-vcrypto · check of the encoded film</title>
+<style>html,body{margin:0;background:#000}</style></head>
+<body>
+<script src="/mp4.js"></script>
+<script>
+'use strict';
+// Checks the MP4 itself, not the renderer: decodes every frame of the file with WebCodecs,
+// exports the review frames (full size and 960x540), builds the contact sheet, looks for
+// black frames and one-frame blips, and plays the same file through a <video> element.
+const FPS = 30;
+const log = m => fetch('/log', { method: 'POST', body: String(m) });
+const upload = async (name, blob) => { const r = await fetch('/upload?name=' + encodeURIComponent(name), { method: 'POST', body: blob }); if (!r.ok) throw Error('upload ' + name); };
+const hex = b => b.toString(16).padStart(2, '0');
+const sw = 192, sh = 108;                                             // size of the luma probe
+
+function luma(ctx) {
+  const d = ctx.getImageData(0, 0, sw, sh).data, y = new Float32Array(sw * sh);
+  for (let i = 0, j = 0; j < y.length; i += 4, j++) y[j] = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+  return y;
+}
+const mean = y => { let s = 0; for (const v of y) s += v; return s / y.length; };
+const changed = (a, b) => { let n = 0; for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 24) n++; return n; };
+const mad = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; };
+const within = (p, ms, what) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Error('timeout: ' + what)), ms))]);
+const stamp = t => `${Math.floor(t / 60)}:${(t % 60).toFixed(2).padStart(5, '0')}`;
+
+(async () => {
+  try {
+    const D = await (await fetch('/data.json')).json();
+    const bytes = new Uint8Array(await (await fetch('/media')).arrayBuffer());
+    const info = MP4.readMP4(bytes), tr = info.tracks.find(t => t.handler === 'vide');
+    const n = tr.samples, keys = new Set(tr.keys);
+    const codec = 'avc1.' + hex(tr.avcC[1]) + hex(tr.avcC[2]) + hex(tr.avcC[3]);
+    const config = { codec, codedWidth: tr.width, codedHeight: tr.height, description: tr.avcC };
+    const support = await VideoDecoder.isConfigSupported(config);
+    if (!support.supported) throw Error('decoder does not take ' + codec);
+
+    // the frames to look at: the list from the production order plus first and last frame
+    const want = new Map();
+    for (const t of D.times) want.set(Math.floor(t * FPS + 1e-6), t);
+    want.set(0, 0); want.set(n - 1, (n - 1) / FPS);
+
+    const probe = new OffscreenCanvas(sw, sh), pc = probe.getContext('2d', { willReadFrequently: true });
+    const out = { decoded: 0, stampsOk: true, display: null, black: [], jumps: [], blips: [], lumaPerSecond: [] };
+    const held = new Map(), pending = [];
+    let prev2 = null, prev1 = null, prevMean = null, errors = [];
+    const t0 = performance.now();
+    const dec = new VideoDecoder({
+      output: f => {
+        const i = out.decoded++;
+        if (Math.abs(f.timestamp - Math.round(i * 1e6 / FPS)) > 1) out.stampsOk = false;
+        if (!out.display) out.display = { displayWidth: f.displayWidth, displayHeight: f.displayHeight, codedWidth: f.codedWidth, codedHeight: f.codedHeight, visible: f.visibleRect && [f.visibleRect.x, f.visibleRect.y, f.visibleRect.width, f.visibleRect.height], format: f.format, colorSpace: f.colorSpace && f.colorSpace.toJSON() };
+        pc.drawImage(f, 0, 0, sw, sh);
+        const y = luma(pc), m = mean(y);
+        if (m < 6) out.black.push(+(i / FPS).toFixed(3));
+        if (i % FPS === 0) out.lumaPerSecond.push(+m.toFixed(1));
+        if (prevMean !== null && Math.abs(m - prevMean) > 4) out.jumps.push({ at: +(i / FPS).toFixed(3), from: +prevMean.toFixed(1), to: +m.toFixed(1) });
+        // a blip: frame i-1 differs from i-2, and frame i is back to i-2
+        if (prev2 && prev1) { const a = changed(prev2, prev1), b = changed(prev2, y); if (a > 40 && b < a * 0.2) out.blips.push({ at: +((i - 1) / FPS).toFixed(3), pixels: a }); }
+        prev2 = prev1; prev1 = y; prevMean = m;
+        if (want.has(i)) { const c = new OffscreenCanvas(f.displayWidth, f.displayHeight); c.getContext('2d').drawImage(f, 0, 0); held.set(i, c); }
+        f.close();
+      },
+      error: e => errors.push(String(e))
+    });
+    dec.configure(config);
+    for (let i = 0; i < n; i++) {
+      dec.decode(new EncodedVideoChunk({ type: keys.has(i + 1) ? 'key' : 'delta', timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS), data: bytes.subarray(tr.offsets[i], tr.offsets[i] + tr.sizes[i]) }));
+      if (dec.decodeQueueSize > 12) await new Promise(r => dec.addEventListener('dequeue', r, { once: true }));
+      if (i % 600 === 0) log(`decoding ${i}/${n}`);
+    }
+    log('flushing'); await within(dec.flush(), 60000, 'decoder flush'); dec.close();
+    log(`decoded ${out.decoded} frames`);
+    out.decodeSeconds = +((performance.now() - t0) / 1000).toFixed(1);
+    out.errors = errors;
+    // every jump of the mean brightness should sit on a planned cut
+    out.jumps.forEach(j => { j.onCut = D.cuts.some(c => Math.abs(c - j.at) < 0.05); });
+
+    // the same file through a media element, as a player would show it
+    const v = document.createElement('video'); v.muted = true; v.preload = 'auto'; v.src = '/media';
+    document.body.appendChild(v);
+    await within(new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(Error('video element: ' + (v.error && v.error.message))); }), 30000, 'loadedmetadata');
+    log(`element: ${v.duration} s, ${v.videoWidth}x${v.videoHeight}`);
+    out.element = { duration: v.duration, width: v.videoWidth, height: v.videoHeight, compare: [] };
+    const ec = new OffscreenCanvas(sw, sh), ex = ec.getContext('2d', { willReadFrequently: true });
+    for (const i of [...held.keys()].filter(i => i > 0 && i < n - 1).slice(0, 23)) {
+      v.currentTime = (i + 0.5) / FPS;
+      await within(new Promise(r => v.addEventListener('seeked', r, { once: true })), 15000, 'seek to frame ' + i);
+      await new Promise(r => setTimeout(r, 120));
+      ex.drawImage(v, 0, 0, sw, sh); const a = luma(ex);
+      pc.drawImage(held.get(i), 0, 0, sw, sh); const b = luma(pc);
+      out.element.compare.push({ at: +(i / FPS).toFixed(3), meanAbsDiff: +mad(a, b).toFixed(2) });
+    }
+
+    // export: full frame, 960x540, contact sheet
+    const name = D.name, cols = 5, tw = 384, th = 216, lab = 34, order = [...held.keys()].sort((a, b) => a - b);
+    const sheet = new OffscreenCanvas(cols * tw + (cols + 1) * 8, Math.ceil(order.length / cols) * (th + lab + 8) + 8), sx = sheet.getContext('2d');
+    sx.fillStyle = '#1b1b1b'; sx.fillRect(0, 0, sheet.width, sheet.height);
+    sx.font = '500 20px "Segoe UI", sans-serif'; sx.textBaseline = 'alphabetic';
+    for (const [k, i] of order.entries()) {
+      const c = held.get(i), t = want.get(i), tag = (+t.toFixed(2)).toString();
+      await upload(`frames/${name}/full-${tag}.png`, await c.convertToBlob({ type: 'image/png' }));
+      const h = new OffscreenCanvas(960, 540), hx = h.getContext('2d'); hx.imageSmoothingQuality = 'high'; hx.drawImage(c, 0, 0, 960, 540);
+      await upload(`frames/${name}/half-${tag}.png`, await h.convertToBlob({ type: 'image/png' }));
+      const x = 8 + (k % cols) * (tw + 8), y = 8 + Math.floor(k / cols) * (th + lab + 8);
+      sx.imageSmoothingQuality = 'high'; sx.drawImage(c, x, y, tw, th);
+      sx.fillStyle = '#d8d8d8'; sx.fillText(`${stamp(i / FPS)}   frame ${i}`, x + 2, y + th + 25);
+    }
+    await upload(`review-${name}.jpg`, await sheet.convertToBlob({ type: 'image/jpeg', quality: 0.9 }));
+    const res = { container: D.container, decoder: { codec, ...out } };
+    await upload(`frames/${name}/verify.json`, new Blob([JSON.stringify(res, null, 1)]));
+    const { lumaPerSecond, ...short } = out;
+    await log('RESULT ' + JSON.stringify(short));
+    await fetch('/done');
+  } catch (e) { await log('FATAL ' + (e.stack || e)); }
+})();
+</script>
+</body></html>

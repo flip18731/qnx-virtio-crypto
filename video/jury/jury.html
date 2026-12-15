@@ -1,0 +1,389 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>devc-vcrypto · jury cut</title>
+<style>html,body{margin:0;background:#000;overflow:hidden}canvas{display:block}</style></head>
+<body><canvas id="c" width="1920" height="1080"></canvas>
+<script src="/term.js"></script>
+<script src="/mp4.js"></script>
+<script>
+'use strict';
+// The jury cut (video/jury/README.md). Two real-time passages of the recorded terminal
+// (evidence/live-run.cast), then unedited lines of evidence/resilience-recheck.log, then the
+// reviewer's command as it ran on the host. Every frame is drawn at a fixed time; nothing is
+// typed, retimed or rewritten. Commentary sits in the band at the top.
+const W = 1920, H = 1080, FPS = 30, TOTAL = 156, NFRAMES = TOTAL * FPS;
+const SANS = '"Segoe UI Variable Display","Segoe UI",sans-serif';
+const SANT = '"Segoe UI Variable Text","Segoe UI",sans-serif';
+const MONO = '"Cascadia Mono",Consolas,monospace';
+const BOX = { x0: 96, y0: 214, w: 1728, h: 652 };                  // evidence area; below 866 stays free for captions
+const DARK = { bg: '#0d1117', ink: '#e6edf3', mute: '#8b949e', rule: '#262c35', accent: '#f2b84b' };
+const PAPER = { bg: '#f3efe6', ink: '#17150f', mute: '#6b6457', gutter: '#a19887', rule: '#d8d0c0', faded: 'rgba(23,21,15,0.30)', accent: '#b4610a' };
+// the terminal's colours, as in the pictures of scripts/cast.cjs and the earlier films
+const T = { fg: '#c9d1d9', b: '#f0f6fc', d: '#7d8590', r: '#ff7b72', g: '#56d364', y: '#e3b341', c: '#56d4dd', R: '#ffffff', G: '#0d1117', bR: '#da3633', bG: '#3fb950' };
+const RHT = 1.30, RHP = 1.42;                                        // row height / font size: terminal, printout
+const P = new URLSearchParams(location.search), MODE = P.get('mode') || 'preview';
+const log = m => fetch('/log', { method: 'POST', body: String(m) });
+const cv = document.getElementById('c');
+let g = cv.getContext('2d'), D, CAST, CW = 0.586, SHOTS;
+
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+const smooth = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+const out3 = x => x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.pow(1 - x, 3);
+const lerp = (a, b, k) => a + (b - a) * k;
+function text(s, x, y, font, color, align = 'left', alpha = 1) {
+  if (alpha <= 0) return;
+  g.save(); g.globalAlpha *= alpha; g.font = font; g.fillStyle = color; g.textAlign = align; g.textBaseline = 'alphabetic'; g.fillText(s, x, y); g.restore();
+}
+function line(x, y, w, th, color, k = 1) { if (k <= 0) return; g.save(); g.fillStyle = color; g.beginPath(); g.roundRect(x, y, Math.max(th, w * k), th, th / 2); g.fill(); g.restore(); }
+const mm = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+
+// ------------------------------------------------------------------ terminal ----
+// One Term per passage, fed forward; a jump back starts a fresh one and reads every
+// event up to the new time.
+function player() {
+  let term = null, applied = 0, last = -1;
+  return function at(t) {
+    if (!term || t < last) { term = new VCTerm.Term(CAST.cols, CAST.rows); applied = 0; }
+    while (applied < CAST.events.length && CAST.events[applied][0] <= t) term.feed(CAST.events[applied++][1]);
+    last = t; return term;
+  };
+}
+function fit(box, maxFs) {
+  const cols = box.c1 - box.c0, rows = box.r1 - box.r0;
+  const fs = Math.min(BOX.w / (cols * CW), BOX.h / (rows * RHT), maxFs || 99);
+  const cw = fs * CW, rh = fs * RHT, w = cols * cw, h = rows * rh, top = BOX.y0 + (BOX.h - h) * 0.36;
+  return { fs, cw, rh, x: BOX.x0 - box.c0 * cw, y: top - box.r0 * rh, clip: { x: BOX.x0 - 6, y: top, w: w + 12, h } };
+}
+function camAt(keys, t) {
+  let i = 0; while (i + 1 < keys.length && keys[i + 1].t <= t) i++;
+  const k = keys[i]; if (i === 0 || k.cut) return k.box;
+  const a = keys[i - 1].box, b = k.box, e = smooth((t - k.t) / (k.dur || 0.7));
+  return { c0: lerp(a.c0, b.c0, e), r0: lerp(a.r0, b.r0, e), c1: lerp(a.c1, b.c1, e), r1: lerp(a.r1, b.r1, e) };
+}
+function drawTerm(term, f, box) {
+  g.save(); g.beginPath(); g.rect(f.clip.x, f.clip.y, f.clip.w, f.clip.h); g.clip();
+  const rA = Math.max(0, Math.floor(box.r0)), rB = Math.min(CAST.rows - 1, Math.ceil(box.r1));
+  const cA = Math.max(0, Math.floor(box.c0)), cB = Math.min(CAST.cols, Math.ceil(box.c1) + 1);
+  g.textBaseline = 'alphabetic'; g.textAlign = 'left';
+  let curFont = '';
+  for (let y = rA; y <= rB; y++) {
+    // a row the camera only partly shows fades with the part that is out of the picture: no half-cut glyphs at full strength
+    const vis = clamp(Math.min(y + 1, box.r1) - Math.max(y, box.r0), 0, 1); if (vis <= 0.02) continue;
+    g.globalAlpha = vis > 0.98 ? 1 : vis * vis;
+    const row = term.grid[y], top = f.y + y * f.rh, base = top + f.rh * 0.74;
+    for (let x = cA; x < cB;) {                                       // coloured backgrounds (DRIVER DOWN, READY)
+      const st = row.st[x], cls = VCTerm.classOf(st); let e = x; while (e < cB && row.st[e] === st) e++;
+      if (cls === 'R' || cls === 'G') { g.fillStyle = cls === 'R' ? T.bR : T.bG; g.beginPath(); g.roundRect(f.x + x * f.cw - 2, top + 1, (e - x) * f.cw + 4, f.rh - 2, Math.max(3, f.fs * 0.12)); g.fill(); }
+      x = e;
+    }
+    for (let x = cA; x < cB; x++) {
+      const ch = row.ch[x]; if (ch === ' ') continue;
+      const st = row.st[x], cls = VCTerm.classOf(st), code = ch.codePointAt(0), px = f.x + x * f.cw;
+      g.fillStyle = cls ? T[cls] : T.fg;
+      if (code >= 0x2581 && code <= 0x2588) { const h = (f.rh - f.fs * 0.2) * (code - 0x2580) / 8; g.fillRect(px + 0.5, top + f.rh - f.fs * 0.08 - h, f.cw - 1, h); continue; }
+      if (ch === '─') { g.fillRect(px, top + f.rh / 2 - f.fs * 0.03, f.cw + 0.6, Math.max(1.2, f.fs * 0.06)); continue; }
+      const font = `${st & 1 ? 700 : 400} ${f.fs.toFixed(2)}px ${MONO}`;
+      if (font !== curFont) { g.font = font; curFont = font; }
+      g.fillText(ch, px, base);
+    }
+  }
+  g.restore();
+}
+// where a pattern is on the screen: [{ row, col, n, text }] (group 1 if the pattern has one)
+function findOn(term, re, r0, r1) {
+  const out = [];
+  for (let y = Math.max(0, r0); y < Math.min(CAST.rows, r1); y++) {
+    const s = term.grid[y].ch.join(''), m = new RegExp(re.source).exec(s);
+    if (!m) continue;
+    const sub = m[1] !== undefined ? m[1] : m[0], col = m.index + (m[1] !== undefined ? m[0].indexOf(m[1]) : 0);
+    out.push({ row: y, col, n: Array.from(sub).length, text: sub });
+  }
+  return out;
+}
+
+// ------------------------------------------------------------------ the band ----
+function band(th, src, right, obs, t) {
+  text(src, BOX.x0, 92, `400 25px ${SANT}`, th.mute);
+  if (right) text(right, BOX.x0 + BOX.w, 92, `400 23px ${MONO}`, th.mute, 'right');
+  const o = (obs || []).filter(o => o.t <= t).pop();
+  if (o && o.text && (o.until === undefined || t < o.until)) text(o.text, BOX.x0, 160, `600 46px ${SANS}`, th.ink, 'left', out3((t - o.t) / 0.35));
+  g.fillStyle = th.rule; g.fillRect(BOX.x0, 189, BOX.w, 1.5);
+}
+
+// ------------------------------------------------------------------ a printout ----
+// rows: { n, text, indent, focus: [[a, b]...], show, marks: [{ s, from }] } | { gap } | { label } | { space }
+function listing(rows, o, t) {
+  const th = PAPER, fs = o.fs, cw = fs * CW, rh = fs * RHP, gut = o.gutter || 3;
+  let h = 0; for (const r of rows) h += (r.space || 1) * rh;
+  let y = BOX.y0 + (BOX.h - h) * 0.36 + (o.dy || 0);
+  const gx = BOX.x0, tx = gx + (gut + 2) * cw;
+  const live = r => r.focus && r.focus.some(([a, b]) => t >= a && t < b);
+  const anyFocus = rows.some(r => r.n && live(r) && (r.show === undefined || t >= r.show));
+  const placed = [];
+  for (const r of rows) {
+    const hh = (r.space || 1) * rh, base = y + rh * 0.72;
+    if (r.show !== undefined && t < r.show) { y += hh; continue; }
+    const a = r.show !== undefined ? out3((t - r.show) / 0.3) : 1;
+    if (r.label) text(r.label, gx, base, `400 ${Math.round(fs * 0.64)}px ${SANT}`, th.mute, 'left', a);
+    else if (r.gap) {
+      text('⋮', gx + gut * cw, base, `400 ${fs}px ${MONO}`, th.gutter, 'right', a);
+      text(r.gap, tx, base - fs * 0.05, `italic 400 ${Math.round(fs * 0.62)}px ${SANT}`, th.mute, 'left', a);
+    } else if (r.n) {
+      const on = !anyFocus || live(r);
+      text(String(r.n).padStart(gut), gx, base, `400 ${fs}px ${MONO}`, th.gutter, 'left', a);
+      text(' '.repeat(r.indent || 0) + r.text, tx, base, `${r.bold ? 600 : 400} ${fs}px ${MONO}`, on ? th.ink : th.faded, 'left', a);
+      for (const m of r.marks || []) {
+        if (t < m.from) continue;
+        const i = r.text.indexOf(m.s); if (i < 0) throw Error(`mark "${m.s}" not in line ${r.n}`);
+        line(tx + ((r.indent || 0) + i) * cw, base + fs * 0.2, Array.from(m.s).length * cw, Math.max(3, fs * 0.085), th.accent, out3((t - m.from) / 0.35));
+      }
+      placed.push({ n: r.n, y: base, x: tx });
+    }
+    y += hh;
+  }
+  return { bottom: y, placed };
+}
+
+// ------------------------------------------------------------------ the shots ----
+function shots() {
+  const F = D.live.film, A = D.arm.lines, pid = D.arm.client;
+  const src1 = 'Recorded terminal · QNX OS 8.0 · x86-64 · QEMU · 1×';
+  const file = 'evidence/resilience-recheck.log';
+  const L = n => { const s = A[n]; if (s === undefined) throw Error('line ' + n + ' was not read'); return s; };
+  const S = [];
+  // 1 · recording 61-79 s, real time
+  S.push({ in: 0, out: 18, kind: 'term', src: src1, rec: t => 61 + t, passage: 1,
+    what: 'Recorded terminal, 1:01–1:19, real time: two driver crashes, both clients finish',
+    obs: [{ t: 0, text: 'Watch the driver PID.' }, { t: 7.1, text: 'SIGSEGV, then SIGKILL, with two clients running.' },
+      { t: F.results, text: 'Both clients finished.' }, { t: F.supervisor, text: 'The supervisor restarted the driver, not the clients.' }],
+    cam: [{ t: 0, box: { c0: 0, r0: 0, c1: 100, r1: 14 } },
+      { t: 7.1, dur: 0.8, box: { c0: 0, r0: 18, c1: 100, r1: 34 } },
+      { t: F.results, dur: 0.6, box: { c0: 0, r0: 29, c1: 60, r1: 33 } },
+      { t: F.supervisor, cut: true, box: { c0: 0, r0: 24, c1: 76, r1: 33 } }],
+    marks: [{ from: 0.4, to: 7.1, re: /pid (\d+) · up/, rows: [0, 1], what: 'the driver PID' }],
+  });
+  // 2 · recording 7-57 s, real time
+  S.push({ in: 18, out: 68, kind: 'term', src: src1, rec: t => t - 11, passage: 2,
+    what: 'Recorded terminal, 0:07–0:57, real time: own process, three interfaces, priority',
+    obs: [{ t: 18, text: 'Earlier in the same session' }, { t: 23.4, text: 'The driver runs in its own process.' },
+      { t: 29.5, text: 'devctl, qcrypto and /dev/crypto reach the same driver.' }, { t: F.openssl, text: 'Stock OpenSSL 3 through /dev/crypto.' },
+      { t: F.opensslOut, text: 'Output identical to OpenSSL in software.' }, { t: F.act3, text: 'Caller priority → driver thread' },
+      { t: F.vcadv, text: 'Measured: driver thread at priority 30 and 7.' }],
+    cam: [{ t: 18, box: { c0: 0, r0: 0, c1: 100, r1: 14 } },
+      { t: 23.4, dur: 0.8, box: { c0: 0, r0: 23, c1: 100, r1: 34 } },
+      { t: F.openssl + 0.2, dur: 0.7, box: { c0: 0, r0: 30, c1: 90, r1: 33 } },
+      { t: F.act3, dur: 0.8, box: { c0: 0, r0: 8, c1: 58, r1: 17 } },
+      { t: F.vcadv, dur: 0.7, box: { c0: 0, r0: 29, c1: 76, r1: 33 } }],
+    marks: [{ from: 18.4, to: 23.4, re: /pid (\d+) · up/, rows: [0, 1], what: 'the same driver PID as in the first frame' },
+      { from: 23.9, to: F.act2, re: /^ *(\d+) devc-vcrypto +100 +1 /, rows: [23, 34], what: 'the driver PID in pidin' },
+      { from: 26.2, to: F.act2, re: /(interrupt) +RNL-/, rows: [23, 34], what: 'the one ability left' },
+      { from: 46.9, to: F.act3, re: /(identical to OpenSSL in software)/, rows: [23, 34], what: 'identical to software' },
+      { from: F.prio50, to: F.vcadv, re: /(50→50)/, rows: [9, 17], what: 'priority 50 in, 50 on the driver thread' },
+      { from: F.vcadv + 0.5, to: 68, re: /measured driver thread (priority 30)/, rows: [29, 33], what: 'measured at 30' },
+      { from: F.vcadv + 0.5, to: 68, re: /measured driver thread (priority 7)/, rows: [29, 33], what: 'measured at 7' }],
+  });
+  // 3 · the Arm log
+  const armSrc = 'Separate Arm test · QNX 8.0 · QEMU · recorded log';
+  S.push({ in: 68, out: 86.8, kind: 'paper', src: armSrc, right: file,
+    what: 'Arm log lines 1–6 and 115–117: the old file, the source image, the stress case and its installer PID',
+    obs: [{ t: 68, text: 'Can this update replace the old file?' }, { t: 73.3, text: 'What if success is wrong?' },
+      { t: 78.58, text: '4 MiB test image · 2 software-backed devices · injected faults' }],
+    list: { fs: 35, rows: [
+      { n: 1, text: L(1), focus: [[68, 69.6]] }, { n: 2, text: L(2) }, { n: 3, text: L(3) },
+      { n: 4, text: L(4), focus: [[69.6, 71.6]] }, { n: 5, text: L(5), focus: [[71.6, 78.58]] }, { n: 6, text: L(6), focus: [[78.58, 83]] },
+      { gap: 'lines 7–114 not shown' },
+      { n: 115, text: L(115), focus: [[83, 99]] }, { n: 116, text: L(116), focus: [[83, 99]], marks: [{ s: pid, from: 83.5 }] },
+      { n: 117, text: L(117), focus: [[83, 99]] }] } });
+  S.push({ in: 86.8, out: 92, kind: 'paper', src: 'Same Arm log · driver trace and installer output, collected separately', right: file,
+    what: 'Driver trace lines 222–321 (100 driver exits before the reply) and installer lines 118–217 (100 recoveries)',
+    obs: [{ t: 86.8, text: 'Lab build of A: it exits after computing, before the reply.' }],
+    list: { fs: 40, rows: [
+      { label: 'Driver trace · lines 222–321' }, { n: 222, text: L(222), marks: [{ s: 'completed=2 replied=1', from: 87.6 }] }, { n: 223, text: L(223) },
+      { gap: '96 lines not shown' }, { n: 321, text: L(321) }, { space: 0.55 },
+      { label: 'Installer output · lines 118–217' }, { n: 118, text: L(118) }, { n: 119, text: L(119) },
+      { gap: '96 lines not shown' }, { n: 217, text: L(217) }] } });
+  S.push({ in: 92, out: 97, kind: 'tally', src: 'Summary of lines 118–217 and 222–321 · drawn for this film', right: file,
+    what: '100 strokes, one per parsed RECOVER line; the installer PID; 100 different driver PIDs',
+    obs: [{ t: 92, text: '100 recoveries · one installer' }], from: 92.35, to: 94.85 });
+  S.push({ in: 97, out: 108, kind: 'paper', src: 'Driver trace · line 322 · the lab wrapper flipped one bit of B’s result after the computation', right: file,
+    what: 'Line 322 LAB flip request=105 status=0: 105 marked, then status=0',
+    obs: [{ t: 105.25, text: 'One bit changed. The device reported success.' }],
+    list: { fs: 60, rows: [{ n: 321, text: L(321), focus: [] }, { n: 322, text: L(322), focus: [[97, 108]], marks: [{ s: '105', from: 97.45 }, { s: 'status=0', from: 104.65 }] }] } });
+  S.push({ in: 108, out: 120.5, kind: 'paper', src: 'Installer output · lines 217–219', right: file,
+    what: 'Lines 218–219: B isolated against a software reference, A repairs chunk 105',
+    obs: [{ t: 108.26, text: 'Every chunk must match an authenticated digest.' }, { t: 112.89, text: 'A software check showed B’s answer was wrong.' },
+      { t: 116.93, text: 'B isolated. A recomputed chunk 105.' }],
+    list: { fs: 50, rows: [{ n: 217, text: L(217), focus: [] },
+      { n: 218, text: L(218), focus: [[108, 121]] }, { n: 219, text: L(219), focus: [[108, 112.89], [116.93, 121]] }] } });
+  S.push({ in: 120.5, out: 124.5, kind: 'paper', src: 'Installer output · lines 116 and 220, aligned at pid=', right: file,
+    what: 'Lines 116 and 220 aligned: the same installer PID before and after the 100 recoveries',
+    obs: [{ t: 120.5, text: 'Same installer PID · 129 chunks · 100 recoveries · 1 repair' }],
+    list: { fs: 41, rows: [{ n: 116, text: L(116), indent: 2, marks: [{ s: pid, from: 120.9 }] }, { n: 220, text: L(220), marks: [{ s: pid, from: 120.9 }] }] } });
+  const hashRows = (top, a, b, nameA, nameB, from, show) => [...top, { space: 0.6 },
+    { n: a, text: L(a), show, space: 1.3, marks: [{ s: L(a).slice(0, 64), from }], focus: [[show || 0, 999]] },
+    { n: b, text: L(b), show, space: 1.3, marks: [{ s: L(b).slice(0, 64), from }], focus: [[show || 0, 999]] }];
+  S.push({ in: 124.5, out: 132, kind: 'paper', src: 'Lines 221, 5 and 337 · all 64 digits compared when this film was built', right: file,
+    what: 'Line 221 readback=verified; lines 5 and 337 aligned: installed file = source, SHA-256', compare: [5, 337],
+    obs: [{ t: 124.6, text: 'Read back in full before the old file was replaced.' }, { t: 127, text: 'Installed file matches source · SHA-256' }],
+    list: { fs: 34, rows: hashRows([{ n: 221, text: L(221), focus: [[124.5, 127]] }], 5, 337, 'source.img', 'current.img', 127, 127) },
+    note: { t: 127, text: `${D.arm.digests.sourceVsInstalled} of 64 hex digits equal` } });
+  S.push({ in: 132, out: 148, kind: 'paper', src: 'Lines 20–24 and 4 · a separate case in the same log', right: file,
+    what: 'Separate case identical-error, lines 20–24; lines 4 and 24 aligned: the old file is unchanged', compare: [4, 24],
+    obs: [{ t: 132, text: 'Separate test · both devices return the same wrong answer' }, { t: 143.6, text: 'Update refused. Previous file unchanged.' }],
+    list: { fs: 34, rows: hashRows([
+      { n: 20, text: L(20), focus: [[132, 139.6]] }, { n: 21, text: L(21), focus: [[132, 139.6]] },
+      { n: 22, text: L(22), show: 139.6, focus: [[139.6, 999]] }, { n: 23, text: L(23), show: 141.76, focus: [[141.76, 143.6]] }], 4, 24, 'current.img', 'current.img', 144.35, 143.6) },
+    note: { t: 143.6, text: `${D.arm.digests.oldVsAfterRefusal} of 64 hex digits equal` } });
+  S.push({ in: 148, out: 156, kind: 'host', src: 'Host · verifying the saved Arm log', right: '',
+    what: 'The reviewer’s command, run on the host when the film was built, with its real output and exit status',
+    obs: [{ t: 148, text: D.repo }] });
+  return S;
+}
+
+// marks on the terminal grow when their value first appears and follow it as the screen scrolls
+function prepass(S) {
+  for (const s of S) {
+    if (s.kind !== 'term' || !s.marks) continue;
+    const at = player();
+    for (const m of s.marks) m.start = new Map();
+    for (let i = Math.round(s.in * FPS); i < Math.round(s.out * FPS); i++) {
+      const t = i / FPS, term = at(s.rec(t));
+      for (const m of s.marks) {
+        if (t < m.from || t >= m.to) { m.prev = null; continue; }
+        const hit = findOn(term, m.re, m.rows[0], m.rows[1])[0];
+        const key = hit ? hit.text : null;
+        if (key && key !== m.prev) m.cur = t;
+        if (key) m.start.set(i, m.cur);
+        m.prev = key;
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ drawing ----
+let PLAYERS = {};
+function frame(Tm) {
+  const s = SHOTS.find(s => Tm >= s.in && Tm < s.out) || SHOTS[SHOTS.length - 1];
+  if (s.kind === 'term') return termShot(s, Tm);
+  if (s.kind === 'host') return hostShot(s, Tm);
+  g.fillStyle = PAPER.bg; g.fillRect(0, 0, W, H);
+  band(PAPER, s.src, s.right, s.obs, Tm);
+  if (s.kind === 'tally') return tallyShot(s, Tm);
+  const r = listing(s.list.rows, s.list, Tm);
+  if (s.note && Tm >= s.note.t) text(s.note.text, BOX.x0 + (3 + 2) * s.list.fs * CW, r.bottom + s.list.fs * 0.9, `400 26px ${SANT}`, PAPER.mute, 'left', out3((Tm - s.note.t) / 0.35));
+}
+function termShot(s, Tm) {
+  g.fillStyle = DARK.bg; g.fillRect(0, 0, W, H);
+  const rt = s.rec(Tm), at = PLAYERS[s.passage] || (PLAYERS[s.passage] = player()), term = at(rt);
+  band(DARK, s.src, 'session ' + mm(rt), s.obs, Tm);
+  const box = camAt(s.cam, Tm), f = fit(box, 52);
+  drawTerm(term, f, box);
+  const i = Math.round(Tm * FPS);
+  for (const m of s.marks || []) {
+    if (Tm < m.from || Tm >= m.to) continue;
+    const hit = findOn(term, m.re, m.rows[0], m.rows[1])[0]; if (!hit) continue;
+    if (hit.row < box.r0 - 0.01 || hit.row + 1 > box.r1 + 0.01) continue;      // only where the anchor is in the picture
+    const st = m.start.has(i) ? m.start.get(i) : Tm;
+    line(f.x + hit.col * f.cw, f.y + hit.row * f.rh + f.rh * 0.74 + f.fs * 0.19, hit.n * f.cw, Math.max(3, f.fs * 0.085), DARK.accent, out3((Tm - st) / 0.35));
+  }
+}
+function tallyShot(s, Tm) {
+  // one stroke per parsed RECOVER line, in groups of ten chunks; the count is the data, not a clock
+  const R = D.arm.recover, n = R.length, per = (s.to - s.from) / n, shown = clamp(Math.floor((Tm - s.from) / per) + 1, 0, n);
+  const pitch = 13, gap = 40, sw = 3, sh = 74, x0 = BOX.x0, y0 = Math.round(BOX.y0 + (BOX.h - 360) * 0.36);   // same optical placement as the listings
+  for (let i = 0; i < shown; i++) {
+    const x = x0 + Math.floor(i / 10) * (10 * pitch + gap) + (i % 10) * pitch;
+    g.fillStyle = PAPER.ink; g.beginPath(); g.roundRect(x, y0, sw, sh, sw / 2); g.fill();
+    if (i % 10 === 9) text(`${R[i - 9].chunk}–${R[i].chunk}`, x0 + Math.floor(i / 10) * (10 * pitch + gap) + (9 * pitch + sw) / 2, y0 + sh + 34, `400 21px ${MONO}`, PAPER.gutter, 'center');
+  }
+  text('chunks', BOX.x0 + BOX.w, y0 + sh + 34, `400 21px ${SANT}`, PAPER.gutter, 'right', shown === n ? 1 : 0);
+  const a = out3((Tm - s.to) / 0.4), fs = 36, cw = fs * CW, y1 = y0 + sh + 150;
+  text('installer pid=' + D.arm.client, x0, y1, `400 ${fs}px ${MONO}`, PAPER.ink, 'left', a);
+  text('lines 116, 117 and 220', x0 + ('installer pid=' + D.arm.client).length * cw + 30, y1, `400 26px ${SANT}`, PAPER.mute, 'left', a);
+  line(x0 + 'installer pid='.length * cw, y1 + fs * 0.2, D.arm.client.length * cw, 3, PAPER.accent, out3((Tm - s.to - 0.3) / 0.35));
+  text(`One stroke per RECOVER line of the installer: chunks ${R[0].chunk}–${R[n - 1].chunk}, lines 118–217.`, x0, y1 + 78, `400 27px ${SANT}`, PAPER.mute, 'left', a);
+  text(`Driver PIDs that exited before replying: ${D.arm.lostPids.length}, all different, lines 222–321.`, x0, y1 + 120, `400 27px ${SANT}`, PAPER.mute, 'left', a);
+}
+function hostShot(s, Tm) {
+  g.fillStyle = DARK.bg; g.fillRect(0, 0, W, H);
+  band(DARK, s.src, '', s.obs, Tm);
+  const h = D.host, t = Tm - s.in, fs = 35, cw = fs * CW, rh = fs * 1.36;
+  const rows = [{ s: '$ ' + h.command, cmd: true }];
+  for (const e of h.events) for (const l of e.text.replace(/\n$/, '').split('\n')) rows.push({ s: l, at: e.ms / 1000, err: e.fd === 'stderr' });
+  const total = rows.length + 1.4, y0 = BOX.y0 + (BOX.h - total * rh) * 0.36;
+  rows.forEach((r, i) => {
+    if (r.at !== undefined && t < r.at) return;
+    const y = y0 + i * rh + rh * 0.74;
+    if (r.cmd) { text('$', BOX.x0, y, `400 ${fs}px ${MONO}`, T.d); text(h.command, BOX.x0 + 2 * cw, y, `700 ${fs}px ${MONO}`, T.b); return; }
+    text(r.s, BOX.x0, y, `400 ${fs}px ${MONO}`, r.err ? T.r : T.fg);
+    if (/^PASS /.test(r.s)) line(BOX.x0, y + fs * 0.2, 4 * cw, Math.max(3, fs * 0.085), DARK.accent, out3((t - r.at - 0.25) / 0.35));
+  });
+  if (t >= h.exit.ms / 1000) text(`exit status ${h.exit.code}`, BOX.x0, y0 + (rows.length + 0.9) * rh + rh * 0.5, `400 26px ${SANT}`, DARK.mute);
+}
+
+// ------------------------------------------------------------------ thumbnail ----
+function thumbnail() {
+  const c = document.createElement('canvas'); c.width = 1280; c.height = 720; const g0 = g; g = c.getContext('2d');
+  const t = D.live.rec.down1 + 0.3, term = player()(t);                      // a real instant: the driver is down
+  g.fillStyle = DARK.bg; g.fillRect(0, 0, 1280, 720);
+  const saved = Object.assign({}, BOX); Object.assign(BOX, { x0: 64, y0: 372, w: 1152, h: 300 });
+  const box = { c0: 0, r0: 0, c1: 100, r1: 6 }, f = fit(box, 40); drawTerm(term, f, box);   // whole lines, no cut words
+  Object.assign(BOX, saved);
+  text('devc-vcrypto', 64, 100, `700 44px ${MONO}`, T.b);
+  text('a virtio-crypto driver for QNX OS 8.0', 64, 148, `400 32px ${SANS}`, '#a9b4c0');
+  text('Both clients finished.', 60, 272, `700 104px ${SANS}`, '#ffffff');
+  g.fillStyle = DARK.accent; g.fillRect(64, 302, 300, 6);
+  g = g0; return c;
+}
+
+// ------------------------------------------------------------------ main ----
+const blob = (c, type, q) => new Promise(r => c.toBlob(r, type, q));
+async function upload(name, body) { const r = await fetch('/upload?name=' + encodeURIComponent(name), { method: 'POST', body }); if (!r.ok) throw Error('upload ' + name); }
+(async () => {
+  try {
+    D = await (await fetch('/data.json')).json();
+    CAST = VCTerm.parseCast(await (await fetch('/cast')).text());
+    if (CAST.cols !== D.live.cols || CAST.events.length !== D.live.events) throw Error('the recording changed since the facts were read');
+    for (const f of [`400 40px ${SANS}`, `600 40px ${SANS}`, `400 30px ${SANT}`, `italic 400 30px ${SANT}`, `400 30px ${MONO}`, `700 30px ${MONO}`]) await document.fonts.load(f);
+    g.font = `100px ${MONO}`; CW = g.measureText('0123456789'.repeat(10)).width / 10000;
+    SHOTS = shots(); prepass(SHOTS);
+    let end = 0; for (const s of SHOTS) { if (Math.abs(s.in - end) > 1e-9) throw Error('gap or overlap at ' + s.in); end = s.out; }
+    if (end !== TOTAL) throw Error('the shots end at ' + end);
+    const meta = SHOTS.map(s => ({ in: s.in, out: s.out, kind: s.kind, what: s.what, source: s.kind === 'term' ? `evidence/live-run.cast ${s.rec(s.in).toFixed(3)}–${s.rec(s.out).toFixed(3)} s, real time` : s.src,
+      band: s.obs.map(o => ({ at: +o.t.toFixed(3), text: o.text })), camera: s.cam && s.cam.map(k => ({ at: +k.t.toFixed(3), cells: k.box, move: k.cut ? 'cut' : k.dur || 0.7 })),
+      marks: s.marks ? s.marks.map(m => ({ from: +m.from.toFixed(3), to: +m.to.toFixed(3), pattern: String(m.re), what: m.what }))
+        : s.list ? s.list.rows.flatMap(r => (r.marks || []).map(m => ({ line: r.n, text: m.s, from: m.from }))) : undefined,
+      lines: s.list ? s.list.rows.filter(r => r.n).map(r => r.n) : undefined }));
+    await fetch('/shots', { method: 'POST', body: JSON.stringify(meta) });
+    log(`cell ${CW.toFixed(4)} em; ${SHOTS.length} shots; mode ${MODE}`);
+    if (MODE === 'still') {
+      for (const t of D.stills) { frame(t); await upload(`stills/${D.tag}/still-${t}.png`, await blob(cv, 'image/png')); }
+      return fetch('/done');
+    }
+    if (MODE === 'thumb') { await upload(D.thumbName || 'thumbnail.png', await blob(thumbnail(), 'image/png')); return fetch('/done'); }
+    if (MODE !== 'render') { const t0 = performance.now(); const loop = () => { frame(((performance.now() - t0) / 1000) % TOTAL); requestAnimationFrame(loop); }; return loop(); }
+    // render: every frame at its own time, H.264 through WebCodecs, MP4 written here
+    const chunks = []; let desc = null, codec = '';
+    const enc = new VideoEncoder({ output: (c, m) => { const d = new Uint8Array(c.byteLength); c.copyTo(d); chunks.push({ data: d, key: c.type === 'key', cts: c.timestamp });
+      if (m && m.decoderConfig && m.decoderConfig.description) { desc = new Uint8Array(m.decoderConfig.description.buffer ? m.decoderConfig.description.buffer.slice(m.decoderConfig.description.byteOffset || 0, (m.decoderConfig.description.byteOffset || 0) + m.decoderConfig.description.byteLength) : m.decoderConfig.description); codec = m.decoderConfig.codec; } },
+      error: e => log('FATAL encoder ' + e.message) });
+    const cfg = { codec: 'avc1.640028', width: W, height: H, bitrate: 10e6, bitrateMode: 'variable', framerate: FPS, latencyMode: 'quality', avc: { format: 'avc' } };
+    if (!(await VideoEncoder.isConfigSupported(cfg)).supported) return log('FATAL H.264 encoding not supported');
+    enc.configure(cfg);
+    const t0 = performance.now();
+    for (let i = 0; i < NFRAMES; i++) {
+      frame(i / FPS);
+      const vf = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+      enc.encode(vf, { keyFrame: i % (2 * FPS) === 0 }); vf.close();
+      while (enc.encodeQueueSize > 4) await new Promise(r => setTimeout(r, 1));
+      if (i % 600 === 0) log(`frame ${i}/${NFRAMES} after ${((performance.now() - t0) / 1000).toFixed(0)} s`);
+    }
+    await enc.flush(); enc.close();
+    if (chunks.length !== NFRAMES) throw Error(`encoder returned ${chunks.length} frames, expected ${NFRAMES}`);
+    if (!desc) throw Error('no avcC from the encoder');
+    const mp4 = MP4.muxMP4(chunks, { width: W, height: H, fps: FPS, avcC: desc });
+    log(`encoded ${chunks.length} frames as ${codec}, ${chunks.filter(c => c.key).length} key frames, ${(mp4.length / 1e6).toFixed(1)} MB, ${((performance.now() - t0) / 1000).toFixed(0)} s`);
+    await upload('@render', mp4);
+    await fetch('/done');
+  } catch (e) { log('FATAL ' + (e && e.stack || e)); }
+})();
+</script></body></html>
