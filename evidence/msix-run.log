@@ -1,0 +1,113 @@
+QNX qnxdev 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+	vid/did: 1af4/1054
+CASE 1  default: the device has MSI-X, the driver uses two vectors
+  | devc-vcrypto: MSI-X: 2 vectors, IRQ 260 for the virtqueues, IRQ 259 for configuration changes
+  | devc-vcrypto: attached to IRQ 260 (MSI-X, 2 vectors, interrupt service thread)
+  ok    two vectors: one for the virtqueues, one for configuration changes
+  KAT: 0 failed; cross-check: 0/120 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+  completions    : 7 at once, 981 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    the status page names MSI-X
+  ok    every sleeping request was woken by its interrupt, none by the watchdog
+  ok    no configuration-change interrupt was invented
+  tid thread name          prio 
+    1 1                     10r 
+    2 vcrypto-irq           63f 
+    3 vcrypto-cfg           10f 
+    4 vcrypto-signal        10r 
+CASE 2  -I intx: the legacy interrupt line, as before
+  | devc-vcrypto: MSI-X not tried (-I intx): INTx line, IRQ 10
+  | devc-vcrypto: attached to IRQ 10 (interrupt service thread)
+  ok    MSI-X is not touched
+  KAT: 0 failed; cross-check: 0/120 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
+  completions    : 110 at once, 878 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    the status page shows the plain interrupt line
+  ok    woken by the line interrupt, none by the watchdog
+CASE 3  three SIGKILLs in a row: nothing of MSI-X is left behind
+  | devc-vcrypto: MSI-X: 2 vectors, IRQ 260 for the virtqueues, IRQ 259 for configuration changes
+  | devc-vcrypto: attached to IRQ 260 (MSI-X, 2 vectors, interrupt service thread)
+  ok    the same two vectors again, the same IRQ numbers
+  ok    the successor did not find MSI-X still enabled (pci-server had cleaned up)
+  KAT: 0 failed; cross-check: 0/30 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+  completions    : 7 at once, 441 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    woken by interrupt, none by the watchdog
+CASE 4  libpci cannot load its MSI-X capability module: fall back to the interrupt line
+  | devc-vcrypto: MSI-X capability module not loaded (Module Does Not Exist Or Could Not Be Loaded [(PCI_ERR_NO_MODULE)]): the INTx line is used
+  | devc-vcrypto: attached to IRQ 10 (interrupt service thread)
+  ok    the driver says so and goes on
+  KAT: 0 failed; cross-check: 0/120 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
+  completions    : 4 at once, 984 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    the plain interrupt line is in use
+  ok    woken by the line interrupt, none by the watchdog
+CASE 5  pci-server has no vectors to give: fall back to the interrupt line
+  | LAB msix: pci_device_cfg_cap_enable() answers PCI_ERR_CAP_NIRQ
+  | devc-vcrypto: MSI-X not enabled (MSI/MSI-X Capability: The Requested Number Of Interrupts Is Invalid Or Unavailable [(PCI_ERR_CAP_NIRQ)], 2 IRQ(s) for
+  | devc-vcrypto: attached to IRQ 10 (interrupt service thread)
+  ok    the driver says so and goes on
+  KAT: 0 failed; cross-check: 0/120 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
+  completions    : 14 at once, 974 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    the plain interrupt line is in use
+  ok    woken by the line interrupt, none by the watchdog
+CASE 6  the device refuses the queue vector: start again on the interrupt line
+  | LAB msix: the driver will ask for queue vector 8; the table has 2
+  | devc-vcrypto: MSI-X: 2 vectors, IRQ 260 for the virtqueues, IRQ 259 for configuration changes
+  | devc-vcrypto: the device did not take MSI-X vector 8 for queue 0
+  | devc-vcrypto: attached to IRQ 10 (interrupt service thread)
+  ok    the refusal was read back from the device
+  KAT: 0 failed; cross-check: 0/120 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
+  completions    : 10 at once, 978 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    the plain interrupt line is in use
+  ok    woken by the line interrupt, none by the watchdog
+CASE 7  the device refuses the configuration vector: start again on the interrupt line
+  | LAB msix: the driver will ask for configuration vector 8; the table has 2
+  | devc-vcrypto: MSI-X: 2 vectors, IRQ 260 for the virtqueues, IRQ 259 for configuration changes
+  | devc-vcrypto: the device did not take MSI-X vector 8 for configuration changes
+  | devc-vcrypto: attached to IRQ 10 (interrupt service thread)
+  ok    the refusal was read back from the device
+  KAT: 0 failed; cross-check: 0/120 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
+  completions    : 5 at once, 983 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    the plain interrupt line is in use
+  ok    woken by the line interrupt, none by the watchdog
+CASE 8  completions arrive on the wrong vector: the watchdog finds every one of them
+  | LAB msix: completions are routed to the configuration vector (IRQ 259)
+  | devc-vcrypto: MSI-X: 2 vectors, IRQ 260 for the virtqueues, IRQ 259 for configuration changes
+  | devc-vcrypto: attached to IRQ 260 (MSI-X, 2 vectors, interrupt service thread)
+  KAT: 0 failed; cross-check: 0/15 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+  completions    : 3 at once, 0 woken by interrupt, 355 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 358
+  ok    MSI-X is on, with both vectors
+  ok    the completion thread was never woken; the watchdog found the completions
+  ok    the configuration thread ran for the stray interrupts and changed nothing
+CASE 9  after all that: a normal start is normal again
+  | devc-vcrypto: MSI-X: 2 vectors, IRQ 260 for the virtqueues, IRQ 259 for configuration changes
+  | devc-vcrypto: attached to IRQ 260 (MSI-X, 2 vectors, interrupt service thread)
+  ok    the same two vectors as in case 1
+  KAT: 0 failed; cross-check: 0/30 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+  completions    : 25 at once, 423 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    woken by interrupt, none by the watchdog
+RESULT msix: 36 checks passed, 0 failed

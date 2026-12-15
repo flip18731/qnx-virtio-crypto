@@ -26,11 +26,29 @@
  *                                         ends IDLE_S s after the last frame (default 5);
  *                                         prints 1 in EVERY accepted frames; VERDICTS: file
  *                                         for `score`
- *   vcsecoc score TAPFILE VERDICTS        compare the verdicts with what the sender sent
+ *   vcsecoc score TAPFILE VERDICTS [ATTACKS]
+ *                                         compare the verdicts with what the sender sent;
+ *                                         ATTACKS: the attacker's record (campaign), for a
+ *                                         verdict per kind of attack
  *   vcsecoc attack HOST PORT TAPFILE MS KIND...
  *                                         attacker without the key: forge | wrongkey |
  *                                         bitflip | replay | all, MS ms apart; it reads the
  *                                         frames on the bus from TAPFILE
+ *
+ * For the measurement series (scripts/secoc-series.sh, docs/SECOC.md):
+ *   vcsecoc bench-send KEYFILE HOST PORT COUNT PERIOD_US TAPFILE
+ *                                         sender on a fixed schedule (absolute times, no
+ *                                         catching up in bursts), no line per frame; the
+ *                                         rate reached and the MAC time per frame
+ *   vcsecoc bench-recv KEYFILE PORT IDLE_S VERDICTS
+ *                                         receiver with no line per accepted frame; the
+ *                                         verify time per frame, every verification that
+ *                                         took over 100 ms, and every drop
+ *   vcsecoc campaign HOST PORT TAPFILE MS N ATTACKS
+ *                                         N attack frames MS ms apart, of six kinds in a fixed
+ *                                         rotation (a bit flip at every position of a recorded
+ *                                         frame in turn); ATTACKS: its own record of each
+ *                                         frame it sent
  *
  * Frame (24 bytes, big endian), "secured PDU":
  *     ver u8 | data_id u16 | len u8 | payload[8] | freshness u32 | mac[8]
@@ -63,6 +81,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <stdint.h>
 #include <qcrypto/qcrypto.h>
 #include <qcrypto/qcrypto_error.h>
 #include <qcrypto/qcrypto_keys.h>
@@ -364,6 +383,21 @@ static int cmd_keygen(const char *path)
     return 0;
 }
 
+/* frame i of the sender's stream: speed and brake in turn, each with its own counter */
+static void make_frame(int i, uint32_t *fv_speed, uint32_t *fv_brake, frame_t *f)
+{
+    memset(f, 0, sizeof(*f));
+    if (i % 2 == 0) {                   /* speed: ramps 0..130..0 km/h */
+        unsigned v = (unsigned)((i / 2) % 52) * 5;
+        if (v > 130) v = 260 - v;
+        f->id = ID_SPEED; f->len = 2; f->payload[0] = (uint8_t)(v >> 8); f->payload[1] = (uint8_t)v;
+        f->fv = ++*fv_speed;
+    } else {                            /* brake pressure */
+        f->id = ID_BRAKE; f->len = 1; f->payload[0] = (uint8_t)((i / 2) % 10 == 0 ? 80 : 0);
+        f->fv = ++*fv_brake;
+    }
+}
+
 static int cmd_send(const char *keyfile, const char *host, const char *port, int count, long ms, const char *tap)
 {
     uint8_t key[KEYLEN];
@@ -383,16 +417,7 @@ static int cmd_send(const char *keyfile, const char *host, const char *port, int
     int sent = 0, skipped = 0;
     for (int i = 0; i < count; i++) {
         frame_t f;
-        memset(&f, 0, sizeof(f));
-        if (i % 2 == 0) {               /* speed: ramps 0..130..0 km/h */
-            unsigned v = (unsigned)((i / 2) % 52) * 5;
-            if (v > 130) v = 260 - v;
-            f.id = ID_SPEED; f.len = 2; f.payload[0] = (uint8_t)(v >> 8); f.payload[1] = (uint8_t)v;
-            f.fv = ++fv_speed;
-        } else {                        /* brake pressure */
-            f.id = ID_BRAKE; f.len = 1; f.payload[0] = (uint8_t)((i / 2) % 10 == 0 ? 80 : 0);
-            f.fv = ++fv_brake;
-        }
+        make_frame(i, &fv_speed, &fv_brake, &f);
         char d[40], mh[2 * MACLEN + 1];
         describe(&f, d, sizeof(d));
         if ((r = frame_mac(&m, &f, f.mac))) {
@@ -528,44 +553,174 @@ static int cmd_recv(const char *keyfile, const char *port, int idle_s, int every
    first arrival of one of those frames; anything else (forged, modified, or a
    second copy of a sent frame, i.e. a replay) is an attack.
    Wrong verdict: a genuine frame rejected, or an attack accepted. A dropped
-   frame (device unavailable) is counted on its own: not accepted, not wrong. */
-static int cmd_score(const char *sentpath, const char *verdictpath)
+   frame (device unavailable) is counted on its own: not accepted, not wrong.
+   With ATTACKS (the campaign's own record of each frame it sent) every attack
+   frame received is also matched to its kind. One case needs that record: a
+   genuine frame lost on the bus whose copy the attacker replays later. Its
+   first arrival is the replay; it is counted as the replay (and the genuine
+   frame as lost) when the receiver did not accept it. */
+
+/* the attacker's record: kind u8 | param u16 (big endian) | len u8 | frame[32] */
+enum { A_OTHER, A_FORGE, A_WRONGKEY, A_BITFLIP, A_REPLAY, A_MALFORMED, A_UNKNOWN, A_N };
+static const char *ANAME[A_N] = { "unlisted", "forge", "wrongkey", "bitflip", "replay", "malformed", "unknown id" };
+#define ATKREC  36
+#define ATKMAX  32
+#define NBITS   (FRAMELEN * 8)
+
+typedef struct { uint8_t *rec; size_t n, cap; } recs_t;
+
+static int read_recs(const char *path, size_t reclen, recs_t *r)
 {
-    static uint8_t sent[4096][FRAMELEN];
-    static uint8_t seen[4096];
-    FILE *f = fopen(sentpath, "rb");
-    if (!f) { perror(sentpath); return 1; }
-    int ns = 0;
-    while (ns < 4096 && fread(sent[ns], 1, FRAMELEN, f) == FRAMELEN) ns++;
+    FILE *f = fopen(path, "rb");
+    if (!f) { perror(path); return -1; }
+    memset(r, 0, sizeof(*r));
+    uint8_t b[64];
+    while (fread(b, 1, reclen, f) == reclen) {
+        if (r->n == r->cap) {
+            size_t cap = r->cap ? 2 * r->cap : 4096;
+            uint8_t *p = realloc(r->rec, cap * reclen);
+            if (!p) { fclose(f); fprintf(stderr, "%s: out of memory\n", path); return -1; }
+            r->rec = p;
+            r->cap = cap;
+        }
+        memcpy(r->rec + r->n * reclen, b, reclen);
+        r->n++;
+    }
     fclose(f);
-    if (!(f = fopen(verdictpath, "rb"))) { perror(verdictpath); return 1; }
-    int gen = 0, gen_ok = 0, gen_drop = 0, att = 0, att_rej = 0, att_drop = 0, wrong = 0;
-    uint8_t rec[RECLEN];
-    while (fread(rec, 1, RECLEN, f) == RECLEN) {
-        int v = rec[0], match = -1;
-        if (rec[1] == FRAMELEN)
-            for (int i = 0; i < ns; i++) if (!seen[i] && !memcmp(sent[i], rec + 2, FRAMELEN)) { match = i; break; }
+    return 0;
+}
+
+/* FNV-1a over the frame's length and bytes */
+static uint32_t fhash(const uint8_t *b, size_t n, size_t len)
+{
+    uint32_t h = 2166136261u ^ (uint32_t)len;
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
+    return h;
+}
+
+/* chained hash index: head[h] and next[i] hold record index + 1 */
+typedef struct { uint32_t *head, *next, mask; } hindex_t;
+
+static int hindex_init(hindex_t *x, size_t n)
+{
+    uint32_t m = 1;
+    while (m < 2 * n + 2) m <<= 1;
+    x->mask = m - 1;
+    x->head = calloc(m, sizeof(uint32_t));
+    x->next = calloc(n + 1, sizeof(uint32_t));
+    return x->head && x->next ? 0 : -1;
+}
+
+static void hindex_add(hindex_t *x, uint32_t h, size_t i)
+{
+    x->next[i] = x->head[h & x->mask];
+    x->head[h & x->mask] = (uint32_t)i + 1;
+}
+
+/* an unused attack record with this length and these (first 24) bytes, or -1 */
+static long find_attack(const recs_t *A, const hindex_t *ax, const uint8_t *used, const uint8_t *b, size_t len, int kind)
+{
+    size_t k = len < FRAMELEN ? len : FRAMELEN;
+    for (uint32_t e = ax->head[fhash(b, k, len) & ax->mask]; e; e = ax->next[e - 1]) {
+        const uint8_t *a = A->rec + (size_t)(e - 1) * ATKREC;
+        if (!used[e - 1] && a[3] == len && !memcmp(a + 4, b, k) && (kind < 0 || a[0] == kind)) return (long)e - 1;
+    }
+    return -1;
+}
+
+static int cmd_score(const char *sentpath, const char *verdictpath, const char *attackpath)
+{
+    recs_t S, V, A = { 0 };
+    hindex_t sx, ax;
+    if (read_recs(sentpath, FRAMELEN, &S) || read_recs(verdictpath, RECLEN, &V)) return 1;
+    if (attackpath && read_recs(attackpath, ATKREC, &A)) return 1;
+    uint8_t *seen = calloc(S.n + 1, 1), *used = calloc(A.n + 1, 1);
+    if (!seen || !used || hindex_init(&sx, S.n) || hindex_init(&ax, A.n)) { fprintf(stderr, "score: out of memory\n"); return 1; }
+    for (size_t i = 0; i < S.n; i++) hindex_add(&sx, fhash(S.rec + i * FRAMELEN, FRAMELEN, FRAMELEN), i);
+    for (size_t i = 0; i < A.n; i++) {
+        const uint8_t *a = A.rec + i * ATKREC;
+        size_t len = a[3] <= ATKMAX ? a[3] : ATKMAX;
+        hindex_add(&ax, fhash(a + 4, len < FRAMELEN ? len : FRAMELEN, a[3]), i);
+    }
+
+    int gen = 0, gen_ok = 0, gen_drop = 0, att = 0, att_rej = 0, att_drop = 0, wrong = 0, lost_replayed = 0;
+    int kv[A_N][V_N], ksent[A_N];
+    uint8_t flipped[NBITS], flip_sent[NBITS];
+    memset(kv, 0, sizeof(kv)); memset(ksent, 0, sizeof(ksent));
+    memset(flipped, 0, sizeof(flipped)); memset(flip_sent, 0, sizeof(flip_sent));
+    for (size_t i = 0; i < A.n; i++) {
+        const uint8_t *a = A.rec + i * ATKREC;
+        ksent[a[0] < A_N ? a[0] : A_OTHER]++;
+        unsigned p = (unsigned)(a[1] << 8 | a[2]);
+        if (a[0] == A_BITFLIP && p < NBITS) flip_sent[p] = 1;
+    }
+    for (size_t j = 0; j < V.n; j++) {
+        const uint8_t *rec = V.rec + j * RECLEN;
+        int v = rec[0] < V_N ? rec[0] : V_MALFORMED;
+        long match = -1;
+        if (rec[1] == FRAMELEN) {
+            for (uint32_t e = sx.head[fhash(rec + 2, FRAMELEN, FRAMELEN) & sx.mask]; e; e = sx.next[e - 1])
+                if (!seen[e - 1] && !memcmp(S.rec + (size_t)(e - 1) * FRAMELEN, rec + 2, FRAMELEN)) { match = (long)e - 1; break; }
+        }
+        long ai = -1;
+        if (match >= 0 && attackpath && v != V_ACCEPT && v != V_DROPPED &&
+            (ai = find_attack(&A, &ax, used, rec + 2, FRAMELEN, A_REPLAY)) >= 0) {
+            match = -1;                 /* the genuine copy was lost on the bus: this is the replay */
+            lost_replayed++;
+        }
         if (match >= 0) {
             seen[match] = 1;
             gen++;
             if (v == V_ACCEPT) gen_ok++;
             else if (v == V_DROPPED) gen_drop++;
             else wrong++;
-        } else {
-            att++;
-            if (v == V_ACCEPT) wrong++;
-            else if (v == V_DROPPED) att_drop++;
-            else att_rej++;
+            continue;
         }
+        att++;
+        if (v == V_ACCEPT) wrong++;
+        else if (v == V_DROPPED) att_drop++;
+        else att_rej++;
+        int kind = A_OTHER;
+        if (attackpath) {
+            if (ai < 0) ai = find_attack(&A, &ax, used, rec + 2, rec[1], -1);
+            if (ai >= 0) {
+                const uint8_t *a = A.rec + (size_t)ai * ATKREC;
+                used[ai] = 1;
+                kind = a[0] < A_N ? a[0] : A_OTHER;
+                unsigned p = (unsigned)(a[1] << 8 | a[2]);
+                if (kind == A_BITFLIP && p < NBITS && v != V_ACCEPT && v != V_DROPPED) flipped[p] = 1;
+            }
+        }
+        kv[kind][v]++;
     }
-    fclose(f);
     printf("---- score (receiver's verdicts vs. the sender's own record) ----\n");
-    printf("frames sent by ECU A          : %d, received: %d\n", ns, gen);
+    printf("frames sent by ECU A          : %d, received: %d\n", (int)S.n, gen);
     printf("genuine frames accepted       : %d / %d\n", gen_ok, gen);
     if (gen_drop) printf("genuine frames dropped        : %d  (device unavailable: fail closed)\n", gen_drop);
     printf("attack frames rejected        : %d / %d%s\n", att_rej, att, att_drop ? "  (+ dropped, fail closed)" : "");
     if (att_drop) printf("attack frames dropped         : %d\n", att_drop);
+    if (attackpath) {
+        int npos = 0, nsentpos = 0;
+        for (int p = 0; p < NBITS; p++) { npos += flipped[p]; nsentpos += flip_sent[p]; }
+        printf("genuine frames lost on the bus: %d%s\n", (int)S.n - gen,
+               lost_replayed ? "  (of these, replayed by the attacker later: see replay)" : "");
+        if (lost_replayed) printf("replays of a lost frame       : %d  (first arrival was the attacker's copy)\n", lost_replayed);
+        printf("attack frames sent            : %d (the attacker's own record), received: %d\n", (int)A.n, att);
+        for (int k = 0; k < A_N; k++) {
+            int recv = 0;
+            for (int v = 0; v < V_N; v++) recv += kv[k][v];
+            if (k == A_OTHER && !recv) continue;
+            printf("  %-11s: %5d sent, %5d received: %5d rejected (bad MAC %d, replay %d, malformed %d, unknown id %d), %d dropped, %d accepted\n",
+                   ANAME[k], ksent[k], recv,
+                   kv[k][V_BADMAC] + kv[k][V_REPLAY] + kv[k][V_MALFORMED] + kv[k][V_UNKNOWN],
+                   kv[k][V_BADMAC], kv[k][V_REPLAY], kv[k][V_MALFORMED], kv[k][V_UNKNOWN],
+                   kv[k][V_DROPPED], kv[k][V_ACCEPT]);
+        }
+        printf("bit positions flipped         : %d / %d sent, %d / %d received and rejected\n", nsentpos, NBITS, npos, NBITS);
+    }
     printf("%swrong verdicts                : %d%s\n", wrong ? RED : GREEN, wrong, OFF);
+    free(S.rec); free(V.rec); free(A.rec); free(seen); free(used);
+    free(sx.head); free(sx.next); free(ax.head); free(ax.next);
     return wrong ? 1 : 0;
 }
 
@@ -650,6 +805,325 @@ static int cmd_attack(const char *host, const char *port, const char *tap, long 
     return rc;
 }
 
+/* ---- measurement series: bench-send, bench-recv, campaign --------------- */
+
+typedef struct { uint32_t *v; size_t n, cap; } samples_t;
+
+static uint64_t now_us(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000u + (uint64_t)t.tv_nsec / 1000u;
+}
+
+static void sample_add(samples_t *s, uint64_t us)
+{
+    if (s->n == s->cap) {
+        size_t cap = s->cap ? 2 * s->cap : 4096;
+        uint32_t *v = realloc(s->v, cap * sizeof(*v));
+        if (!v) return;
+        s->v = v;
+        s->cap = cap;
+    }
+    s->v[s->n++] = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+}
+
+static int cmp_u32(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return (x > y) - (x < y);
+}
+
+/* nearest-rank percentiles of the samples, in microseconds */
+static void sample_print(const char *label, samples_t *s)
+{
+    if (!s->n) { printf("%-15s: no samples\n", label); return; }
+    qsort(s->v, s->n, sizeof(*s->v), cmp_u32);
+    size_t n = s->n;
+#define Q(p) s->v[(size_t)((double)(n - 1) * (p) + 0.5)]
+    printf("%-15s: n=%zu  min %u  median %u  p99 %u  p99.9 %u  max %u us\n",
+           label, n, s->v[0], Q(0.5), Q(0.99), Q(0.999), s->v[n - 1]);
+#undef Q
+    free(s->v);
+    memset(s, 0, sizeof(*s));
+}
+
+/* sender on a fixed schedule: frame i is due at start + i * period. A frame
+   that is late is sent at once and the schedule restarts from there: a slow
+   sender shows as a lower rate and as overruns, never as a burst. */
+static int cmd_bench_send(const char *keyfile, const char *host, const char *port, int count, long period_us, const char *tap)
+{
+    if (count < 1 || period_us < 100) { fprintf(stderr, "vcsecoc: need COUNT >= 1 and PERIOD_US >= 100\n"); return 2; }
+    uint8_t key[KEYLEN];
+    if (load_key(keyfile, key)) return 1;
+    struct sockaddr_in sa;
+    int s = udp_peer(host, port, &sa);
+    if (s < 0) return 1;
+    FILE *tf = fopen(tap, "wb");
+    if (!tf) { perror(tap); return 1; }
+    cmac_t m;
+    int r = cmac_open(&m, "hw", key);
+    memset(key, 0, sizeof(key));
+    if (r) { fprintf(stderr, "vcsecoc: device CMAC setup: %s (is devc-vcrypto running?)\n", qcrypto_strerror(r)); return 1; }
+    printf("sender ECU: MAC on %s (tag hw), to %s:%s, %d frames, one every %ld us\n",
+           qcrypto_plugin_name(m.c), host, port, count, period_us);
+    fflush(stdout);
+    samples_t mac = { 0 };
+    uint32_t fv_speed = 0, fv_brake = 0;
+    int sent = 0, skipped = 0, overrun = 0;
+    uint64_t t0 = now_us();
+    struct timespec due;
+    clock_gettime(CLOCK_MONOTONIC, &due);
+    for (int i = 0; i < count; i++) {
+        frame_t f;
+        make_frame(i, &fv_speed, &fv_brake, &f);
+        uint64_t a = now_us();
+        r = frame_mac(&m, &f, f.mac);
+        uint64_t b = now_us();
+        if (r) {
+            printf("TX  %+9.3f s  frame %d (fv %u) not sent: crypto device unavailable for %.1f s (%s)\n",
+                   (double)(a - t0) / 1e6, i, (unsigned)f.fv, (double)(b - a) / 1e6, qcrypto_strerror(r));
+            fflush(stdout);
+            skipped++;
+        } else {
+            sample_add(&mac, b - a);
+            uint8_t fb[FRAMELEN];
+            frame_pack(&f, fb);
+            if (sendto(s, fb, FRAMELEN, 0, (struct sockaddr *)&sa, sizeof(sa)) != FRAMELEN) perror("sendto");
+            else sent++;
+            fwrite(fb, 1, FRAMELEN, tf);
+            fflush(tf);
+        }
+        due.tv_nsec += period_us * 1000L;
+        while (due.tv_nsec >= 1000000000L) { due.tv_sec++; due.tv_nsec -= 1000000000L; }
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec > due.tv_sec || (now.tv_sec == due.tv_sec && now.tv_nsec >= due.tv_nsec)) {
+            overrun++;
+            due = now;
+        } else {
+            while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &due, NULL) == EINTR) { }
+        }
+    }
+    double secs = (double)(now_us() - t0) / 1e6;
+    printf("send rate      : %d frames in %.2f s = %.0f frames/s (schedule %.0f frames/s), %d late\n",
+           count, secs, count / secs, 1e6 / (double)period_us, overrun);
+    sample_print("MAC time (send)", &mac);
+    printf("sender: %d frames sent, %d not sent\n", sent, skipped);
+    fclose(tf);
+    cmac_close(&m);
+    close(s);
+    return 0;
+}
+
+/* receiver for the series: the same rules and verdicts as recv, no line per
+   accepted frame, the time each verification took */
+static int cmd_bench_recv(const char *keyfile, const char *port, int idle_s, const char *out)
+{
+    uint8_t key[KEYLEN];
+    if (load_key(keyfile, key)) return 1;
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)atoi(port));
+    sa.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (s < 0 || bind(s, (struct sockaddr *)&sa, sizeof(sa))) { perror("vcsecoc: bind"); return 1; }
+    /* frames that arrive while a verification waits for a restarting driver
+       queue in the socket: ask for room for a few seconds of traffic */
+    int want = 1 << 20, got_buf = 0;
+    socklen_t gl = sizeof(got_buf);
+    while (want >= 65536 && setsockopt(s, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want))) want >>= 1;
+    (void)getsockopt(s, SOL_SOCKET, SO_RCVBUF, &got_buf, &gl);
+    FILE *of = fopen(out, "wb");
+    if (!of) { perror(out); return 1; }
+    cmac_t m;
+    int r = cmac_open(&m, "hw", key);
+    memset(key, 0, sizeof(key));
+    if (r) { fprintf(stderr, "vcsecoc: device CMAC setup: %s (is devc-vcrypto running?)\n", qcrypto_strerror(r)); return 1; }
+    printf("receiver ECU: verifying on %s (tag hw), udp port %s, receive buffer %d bytes\n",
+           qcrypto_plugin_name(m.c), port, got_buf);
+    fflush(stdout);
+    uint32_t last_speed = 0, last_brake = 0;
+    int got = 0, count[V_N] = { 0 }, slow = 0;
+    samples_t vt = { 0 };
+    uint64_t first = 0, last = 0;
+    for (;;) {
+        struct pollfd p = { s, POLLIN, 0 };
+        int pr = poll(&p, 1, (got ? idle_s : 60) * 1000);
+        if (pr == 0) break;
+        if (pr < 0) { if (errno == EINTR) continue; perror("poll"); break; }
+        uint8_t b[64];
+        ssize_t n = recv(s, b, sizeof(b), 0);
+        if (n < 0) continue;
+        uint64_t t = now_us();
+        if (!got) first = t;
+        last = t;
+        got++;
+        frame_t f;
+        int v, err = 0;
+        uint32_t prev = 0;
+        memset(&f, 0, sizeof(f));
+        if (frame_unpack(b, (size_t)n, &f)) v = V_MALFORMED;
+        else if (f.id != ID_SPEED && f.id != ID_BRAKE) v = V_UNKNOWN;
+        else {
+            v = verify_frame(&m, &f, f.id == ID_SPEED ? &last_speed : &last_brake, &prev, &err);
+            uint64_t dt = now_us() - t;
+            char d[40];
+            describe(&f, d, sizeof(d));
+            if (v == V_DROPPED) {
+                printf("%sRX  %+9.3f s  %s  fv=%-6u DROP   crypto device unavailable for %.1f s, not accepted%s\n",
+                       YEL, (double)(t - first) / 1e6, d, (unsigned)f.fv, (double)dt / 1e6, OFF);
+            } else {
+                sample_add(&vt, dt);
+                if (dt > 100000) {
+                    slow++;
+                    printf("RX  %+9.3f s  %s  fv=%-6u %s after %.0f ms (the driver was restarting)\n",
+                           (double)(t - first) / 1e6, d, (unsigned)f.fv, v == V_ACCEPT ? "ACCEPT" : VNAME[v], (double)dt / 1e3);
+                }
+            }
+            fflush(stdout);
+        }
+        count[v]++;
+        uint8_t rec[RECLEN] = { 0 };
+        rec[0] = (uint8_t)v;
+        rec[1] = (uint8_t)(n > 255 ? 255 : n);
+        memcpy(rec + 2, b, (size_t)n < FRAMELEN ? (size_t)n : FRAMELEN);
+        fwrite(rec, 1, RECLEN, of);
+    }
+    printf("---- receiver ----\n");
+    printf("frames received : %d\n", got);
+    printf("accepted %d, rejected %d (bad MAC %d, replay %d, malformed %d, unknown id %d), dropped %d\n",
+           count[V_ACCEPT], count[V_BADMAC] + count[V_REPLAY] + count[V_MALFORMED] + count[V_UNKNOWN],
+           count[V_BADMAC], count[V_REPLAY], count[V_MALFORMED], count[V_UNKNOWN], count[V_DROPPED]);
+    double win = got > 1 ? (double)(last - first) / 1e6 : 0;
+    printf("receive window : %.2f s from the first frame to the last, %.0f frames/s\n", win, win > 0 ? (got - 1) / win : 0);
+    sample_print("verify time", &vt);
+    printf("verify > 100 ms: %d frame(s)\n", slow);
+    fclose(of);
+    cmac_close(&m);
+    close(s);
+    return got ? 0 : 1;
+}
+
+/* recorded frames, read from the tap as the sender appends to it */
+typedef struct { FILE *f; uint8_t (*fr)[FRAMELEN]; size_t n, cap; } tapview_t;
+
+static void tap_refresh(tapview_t *t)
+{
+    uint8_t b[FRAMELEN];
+    clearerr(t->f);
+    while (fread(b, 1, FRAMELEN, t->f) == FRAMELEN) {
+        if (t->n == t->cap) {
+            size_t cap = t->cap ? 2 * t->cap : 4096;
+            void *p = realloc(t->fr, cap * FRAMELEN);
+            if (!p) return;
+            t->fr = p;
+            t->cap = cap;
+        }
+        memcpy(t->fr[t->n++], b, FRAMELEN);
+    }
+}
+
+static uint32_t rnd32(void)
+{
+    uint32_t x = 0;
+    (void)random_bytes((uint8_t *)&x, sizeof(x));
+    return x;
+}
+
+/* N attack frames in a fixed rotation of six kinds, each recorded with its kind */
+static int cmd_campaign(const char *host, const char *port, const char *tap, long ms, int n, const char *logpath)
+{
+    static const int rot[10] = { A_BITFLIP, A_FORGE, A_REPLAY, A_BITFLIP, A_WRONGKEY,
+                                 A_MALFORMED, A_BITFLIP, A_REPLAY, A_UNKNOWN, A_BITFLIP };
+    struct sockaddr_in sa;
+    int s = udp_peer(host, port, &sa);
+    if (s < 0) return 1;
+    tapview_t t = { 0 };
+    for (int w = 0; w < 600 && !(t.f = fopen(tap, "rb")); w++) msleep(100);
+    if (!t.f) { perror(tap); return 1; }
+    for (int w = 0; w < 600 && (tap_refresh(&t), t.n < 4); w++) msleep(100);
+    if (t.n < 4) { fprintf(stderr, "vcsecoc: %s: the sender recorded no frames\n", tap); return 1; }
+    FILE *lf = fopen(logpath, "wb");
+    if (!lf) { perror(logpath); return 1; }
+    printf("attacker: %d frames, one every %ld ms, reading the bus from %s\n", n, ms, tap);
+    fflush(stdout);
+    int sentk[A_N] = { 0 }, nbit = 0, nmal = 0, wk_uses = 0, rc = 0;
+    cmac_t wk;
+    memset(&wk, 0, sizeof(wk));
+    for (int i = 0; i < n; i++) {
+        tap_refresh(&t);
+        int kind = rot[i % 10];
+        const uint8_t *newest = t.fr[t.n - 1];
+        frame_t f;
+        if (frame_unpack(newest, FRAMELEN, &f)) { rc = 1; break; }
+        uint8_t b[ATKMAX];
+        memset(b, 0, sizeof(b));
+        size_t len = FRAMELEN;
+        unsigned param = 0;
+        switch (kind) {
+        case A_FORGE:                   /* the next freshness value, a guessed MAC */
+        case A_WRONGKEY:                /* the next freshness value, a CMAC under the attacker's own key */
+            f.fv++;
+            if (f.id == ID_SPEED) { f.payload[0] = 0; f.payload[1] = 250; } else f.payload[0] = 100;
+            if (kind == A_FORGE) {
+                if (random_bytes(f.mac, MACLEN)) { rc = 1; break; }
+            } else {
+                if (wk_uses++ % 50 == 0) {      /* a fresh key every 50 frames */
+                    uint8_t k[KEYLEN];
+                    cmac_close(&wk);
+                    if (random_bytes(k, KEYLEN) || cmac_open(&wk, "sw", k)) { rc = 1; break; }
+                    memset(k, 0, sizeof(k));
+                }
+                if (frame_mac(&wk, &f, f.mac)) { rc = 1; break; }
+            }
+            frame_pack(&f, b);
+            break;
+        case A_BITFLIP:                 /* every bit position of the newest frame in turn */
+            param = (unsigned)(nbit++ % NBITS);
+            memcpy(b, newest, FRAMELEN);
+            b[param / 8] ^= (uint8_t)(0x80 >> (param % 8));
+            break;
+        case A_REPLAY:                  /* an older recorded frame, unchanged */
+            param = (unsigned)(rnd32() % (t.n - 1));
+            memcpy(b, t.fr[param], FRAMELEN);
+            param &= 0xffff;
+            break;
+        case A_MALFORMED:               /* five ways to break the frame format */
+            param = (unsigned)(nmal++ % 5);
+            memcpy(b, newest, FRAMELEN);
+            if (param == 0) len = FRAMELEN - 1;                     /* one byte short */
+            else if (param == 1) { len = FRAMELEN + 1; b[FRAMELEN] = (uint8_t)rnd32(); }  /* one byte long */
+            else if (param == 2) b[0] = VER + 1;                    /* unknown version */
+            else if (param == 3) b[3] = MAXPAY + 1;                 /* payload length 9 */
+            else b[4 + MAXPAY - 1] = 1;                             /* an unused payload byte set */
+            break;
+        case A_UNKNOWN:                 /* a well-formed frame with a data id the receiver does not know */
+            f.id = (uint16_t)(0x200 + rnd32() % 0x100);
+            if (random_bytes(f.mac, MACLEN)) { rc = 1; break; }
+            frame_pack(&f, b);
+            break;
+        }
+        if (rc) break;
+        if (sendto(s, b, len, 0, (struct sockaddr *)&sa, sizeof(sa)) != (ssize_t)len) { perror("sendto"); rc = 1; break; }
+        uint8_t rec[ATKREC] = { (uint8_t)kind, (uint8_t)(param >> 8), (uint8_t)param, (uint8_t)len };
+        memcpy(rec + 4, b, len);
+        fwrite(rec, 1, ATKREC, lf);
+        sentk[kind]++;
+        if (i + 1 < n) msleep(ms);
+    }
+    fclose(lf);
+    fclose(t.f);
+    free(t.fr);
+    cmac_close(&wk);
+    close(s);
+    printf("attacker: sent forge %d, wrongkey %d, bitflip %d (%d bit positions), replay %d, malformed %d, unknown id %d\n",
+           sentk[A_FORGE], sentk[A_WRONGKEY], sentk[A_BITFLIP], nbit < NBITS ? nbit : NBITS,
+           sentk[A_REPLAY], sentk[A_MALFORMED], sentk[A_UNKNOWN]);
+    return rc;
+}
+
 int main(int argc, char *argv[])
 {
     if (getenv("NO_COLOR")) GREEN = RED = YEL = OFF = "";
@@ -664,11 +1138,18 @@ int main(int argc, char *argv[])
         rc = cmd_send(argv[2], argv[3], argv[4], atoi(argv[5]), atol(argv[6]), argc == 8 ? argv[7] : NULL);
     else if (argc >= 4 && argc <= 7 && !strcmp(argv[1], "recv"))
         rc = cmd_recv(argv[2], argv[3], argc >= 5 ? atoi(argv[4]) : 5, argc >= 6 ? atoi(argv[5]) : 1, argc >= 7 ? argv[6] : NULL);
-    else if (argc == 4 && !strcmp(argv[1], "score")) rc = cmd_score(argv[2], argv[3]);
+    else if ((argc == 4 || argc == 5) && !strcmp(argv[1], "score")) rc = cmd_score(argv[2], argv[3], argc == 5 ? argv[4] : NULL);
     else if (argc >= 7 && !strcmp(argv[1], "attack")) rc = cmd_attack(argv[2], argv[3], argv[4], atol(argv[5]), argc - 6, argv + 6);
+    else if (argc == 8 && !strcmp(argv[1], "bench-send"))
+        rc = cmd_bench_send(argv[2], argv[3], argv[4], atoi(argv[5]), atol(argv[6]), argv[7]);
+    else if (argc == 6 && !strcmp(argv[1], "bench-recv")) rc = cmd_bench_recv(argv[2], argv[3], atoi(argv[4]), argv[5]);
+    else if (argc == 8 && !strcmp(argv[1], "campaign"))
+        rc = cmd_campaign(argv[2], argv[3], argv[4], atol(argv[5]), atoi(argv[6]), argv[7]);
     else fprintf(stderr, "usage: %s selftest [N] | keygen KEYFILE | send KEYFILE HOST PORT COUNT MS [TAPFILE]\n"
-                         "       | recv KEYFILE PORT [IDLE_S [EVERY [VERDICTS]]] | score TAPFILE VERDICTS\n"
-                         "       | attack HOST PORT TAPFILE MS forge|wrongkey|bitflip|replay|all...\n", argv[0]);
+                         "       | recv KEYFILE PORT [IDLE_S [EVERY [VERDICTS]]] | score TAPFILE VERDICTS [ATTACKS]\n"
+                         "       | attack HOST PORT TAPFILE MS forge|wrongkey|bitflip|replay|all...\n"
+                         "       | bench-send KEYFILE HOST PORT COUNT PERIOD_US TAPFILE\n"
+                         "       | bench-recv KEYFILE PORT IDLE_S VERDICTS | campaign HOST PORT TAPFILE MS N ATTACKS\n", argv[0]);
     qcrypto_uninit();
     return rc;
 }

@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>vcrypto live-session renderer</title>
+<style>html,body{margin:0;background:#0B0F14;overflow:hidden}canvas{display:block}</style></head>
+<body><canvas id="c" width="1920" height="1080"></canvas>
+<script src="/term.js"></script>
+<script src="/webm.js"></script>
+<script>
+'use strict';
+// Renders the recorded terminal session (evidence/live-run.cast) as a video: the terminal on the
+// left, replayed at its own speed and unedited; on the right, what to look at. See video/LIVE.md.
+const W = 1920, H = 1080, FPS = 30;
+const C = { bg: '#0B0F14', panel: '#11161D', line: '#1E2630', ink: '#E9EEF3', soft: '#C3CBD6', mute: '#8A94A3', dim: '#5B6573',
+  blue: '#3D7BFF', pass: '#4CC38A', warn: '#E5A84B', bad: '#F0645A' };
+// the terminal's own palette, the same as in the pictures made by scripts/cast.cjs
+const T = { bg: '#0d1117', bar: '#161b22', fg: '#c9d1d9', b: '#f0f6fc', d: '#7d8590', r: '#ff7b72', g: '#56d364', y: '#e3b341', c: '#56d4dd',
+  R: '#ffffff', G: '#0d1117', bR: '#da3633', bG: '#3fb950' };
+const SANS = '"Segoe UI Variable Display","Segoe UI",Inter,Arial,sans-serif';
+const MONO = '"Cascadia Mono",Consolas,monospace';
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const P = new URLSearchParams(location.search);
+const log = m => fetch('/log', { method: 'POST', body: String(m) });
+const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : 1 - Math.pow(1 - x, 3);
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+function img(src) { return new Promise(r => { const i = new Image(); i.onload = () => r(i); i.onerror = () => r(null); i.src = src; }); }
+function rrect(c, x, y, w, h, r) { c.beginPath(); c.roundRect(x, y, w, h, r); }
+function text(s, x, y, font, color, align = 'left', alpha = 1) {
+  g.save(); g.globalAlpha *= alpha; g.font = font; g.fillStyle = color; g.textAlign = align; g.textBaseline = 'alphabetic'; g.fillText(s, x, y); g.restore();
+}
+function wrap(s, font, maxW) {
+  g.save(); g.font = font; const words = s.split(' '), lines = []; let cur = '';
+  for (const w of words) { const t = cur ? cur + ' ' + w : w; if (g.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t; }
+  if (cur) lines.push(cur); g.restore(); return lines;
+}
+function background(t) {
+  g.fillStyle = C.bg; g.fillRect(0, 0, W, H);
+  const cx = W * (.68 + .05 * Math.sin(t / 9)), cy = H * (.32 + .04 * Math.cos(t / 11));
+  const r = g.createRadialGradient(cx, cy, 0, cx, cy, W * .8);
+  r.addColorStop(0, 'rgba(61,123,255,0.05)'); r.addColorStop(1, 'rgba(61,123,255,0)'); g.fillStyle = r; g.fillRect(0, 0, W, H);
+}
+const num = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+let D, MARK, CAST;
+
+// ---------- the terminal ----------
+const TX = 36, TY = 30, TBAR = 44, PAD = 22, ROWH = 26.5, FS = 21;
+let CWID = 12.6, TW = 0, TH = 0, term, applied = 0, lastT = -1, tcv, tg, dirty = true;
+function termSetup() {
+  g.font = `${FS}px ${MONO}`; CWID = g.measureText('MMMMMMMMMM').width / 10;
+  TW = Math.ceil(CAST.cols * CWID + 2 * PAD); TH = Math.ceil(TBAR + 14 + CAST.rows * ROWH + 14);
+  tcv = new OffscreenCanvas(TW, TH); tg = tcv.getContext('2d');
+  term = new VCTerm.Term(CAST.cols, CAST.rows); applied = 0; lastT = -1; dirty = true;
+}
+// bring the terminal to recording time t (seconds)
+function termAt(t) {
+  if (t < lastT) { term = new VCTerm.Term(CAST.cols, CAST.rows); applied = 0; dirty = true; }
+  while (applied < CAST.events.length && CAST.events[applied][0] <= t) { term.feed(CAST.events[applied][1]); applied++; dirty = true; }
+  lastT = t;
+}
+function termPaint() {
+  if (!dirty) return; dirty = false;
+  const c = tg, x0 = PAD, y0 = TBAR + 14;
+  c.clearRect(0, 0, TW, TH);
+  rrect(c, 0, 0, TW, TH, 14); c.fillStyle = T.bg; c.fill();
+  c.save(); rrect(c, 0, 0, TW, TH, 14); c.clip(); c.fillStyle = T.bar; c.fillRect(0, 0, TW, TBAR); c.restore();
+  [['#ff5f56', 26], ['#ffbd2e', 50], ['#27c93f', 74]].forEach(([col, x]) => { c.beginPath(); c.arc(x, TBAR / 2, 7, 0, 7); c.fillStyle = col; c.fill(); });
+  c.font = `15px ${MONO}`; c.fillStyle = '#8b949e'; c.textBaseline = 'middle'; c.textAlign = 'left';
+  c.fillText('QNX OS 8.0 in QEMU  ·  scripts/live.sh  ·  recorded session, unedited, at its own speed', 104, TBAR / 2 + 1);
+  c.textBaseline = 'alphabetic';
+  for (let y = 0; y < CAST.rows; y++) {
+    const top = y0 + y * ROWH, base = top + ROWH * .72;
+    for (const p of VCTerm.prims(term.grid[y])) {
+      const x = x0 + p.col * CWID;
+      if (p.t === 'bg') { c.fillStyle = p.cls === 'R' ? T.bR : T.bG; rrect(c, x - 2, top + 1, p.n * CWID + 4, ROWH - 2, 4); c.fill(); continue; }
+      c.fillStyle = p.cls ? T[p.cls] : T.fg;
+      if (p.t === 'rule') { c.fillRect(x, top + ROWH / 2 - 1, p.n * CWID, 1.5); continue; }
+      if (p.t === 'bar') { const h = (ROWH - 5) * p.k / 8; c.fillRect(x + .5, top + ROWH - 2 - h, CWID - 1, h); continue; }
+      c.font = `${'brcRG'.includes(p.cls) && p.cls ? '700 ' : ''}${FS}px ${MONO}`;
+      // one character per cell: the grid holds whatever the font does
+      const ch = Array.from(p.s); for (let i = 0; i < ch.length; i++) if (ch[i] !== ' ') c.fillText(ch[i], x + i * CWID, base);
+    }
+  }
+}
+// where a pattern is on the screen right now: [{ row, col, n }]
+function findOnScreen(re) {
+  const out = [];
+  for (let y = 0; y < CAST.rows; y++) {
+    const s = term.grid[y].ch.join(''); const rg = new RegExp(re.source, 'g'); let m;
+    while ((m = rg.exec(s))) { if (m[0].trim()) out.push({ row: y, col: m.index, n: m[0].length }); if (!m[0].length) rg.lastIndex++; }
+  }
+  return out;
+}
+
+// ---------- what the right-hand column says ----------
+// `when` is searched on the replayed screen, so the notes stay in step with any recording.
+function script() {
+  const f = D.facts, gaps = f.restartGapsMs.map(x => num(x) + ' ms').join(' and ');
+  return [
+    { n: 1, title: 'An ordinary process', notes: [
+      { when: /devc-vcrypto +100 +1 /, text: 'The driver runs as uid 100, not as root.', mark: /devc-vcrypto +100/ },
+      { when: /vcrypto-irq +63f/, text: 'Its completion thread waits at priority 63; the thread for configuration changes at 10.', mark: /vcrypto-(irq|cfg) +\d+f/ },
+      { when: /interrupt +RNL-/, text: 'One ability is left to it: interrupt. Every other one is denied and locked.', mark: /interrupt +RNL-/ },
+    ] },
+    { n: 2, title: 'Three ways in, one device', notes: [
+      { when: /cross-check: 0\/450/, text: 'The driver’s own API: 450 random requests, every result equal to OpenSSL.', mark: /cross-check: 0\/450 requests failed/ },
+      { when: /vcdevcr all: 16 checks/, text: 'QNX qcrypto: 12 checks. QNX /dev/crypto: 16 checks.', mark: /vcdevcr all: 16 checks, 0 failed: PASS/ },
+      { when: /in 769 device requests/, text: 'Stock OpenSSL with QNX’s devcrypto engine encrypts 3 MiB on the device. Same bytes as in software.', mark: /identical to OpenSSL in software/ },
+    ] },
+    { n: 3, title: 'Priority inheritance', notes: [
+      { when: /on -p 10 \.\/vcdemo/, text: 'Three clients send at priority 10, 30 and 50.', mark: /on -p \d+/ },
+      { when: /50→50/, text: 'PRIO column: sent → served. The driver’s thread runs at the priority of the client it is working for.', mark: /(50→50|30→30)/, hold: 11 },
+      { when: /\[PASS\] P2 client at priority 7/, text: 'A test measures the same from inside the driver.', mark: /\[PASS\] P\d client at priority \d+/ },
+    ] },
+    { n: 4, title: 'Kill the driver under load', notes: [
+      { when: /slay -s SEGV devc-vcrypto/, text: 'SIGSEGV while a qcrypto client and a /dev/crypto client are working.', mark: /slay -s SEGV devc-vcrypto/ },
+      { when: /DRIVER DOWN/, text: 'The driver is gone. Nothing else is: on QNX it is one process among others. The clients wait.', mark: /DRIVER DOWN [\d.]+ s/, hold: 3 },
+      { when: /restarts seen 2/, text: `Then SIGKILL. Each time a new process took over; the dashboard saw the driver back after ${gaps}.`, mark: /driver is back as pid \d+, about \d+ ms/ },
+      { when: /vcdevcr loop: 1 checks, 0 failed: PASS/, text: 'Both clients finish with 0 failed operations.', mark: /(360 round trips, 0 failed|vcdevcr loop: 1 checks, 0 failed: PASS)/ },
+    ] },
+    { n: 5, title: 'A guard, and then no guard', notes: [
+      { when: /ab-hoard hoard 8/, text: 'Four processes take every session they can get.', mark: /\.\/ab-hoard hoard 8/ },
+      { when: /LIMITED +\d+ req\/s/, text: 'A learned guard (uid 101) notices and limits them: one session, 50 requests per second.', mark: /LIMITED +\d+ req\/s/ },
+      { when: /KAT: 0 failed/, text: 'A new client still gets in and passes its known-answer test.', mark: /KAT: 0 failed/ },
+      { when: /slay -s KILL vcguard/, text: 'Now the guard itself is killed.', mark: /slay -s KILL vcguard/ },
+      { when: /at fail-safe quota/, text: 'After 5 s of silence the driver applies its own fail-safe quota. It does not depend on the guard.', mark: /(SILENT: fail-safe quota of \d+ session\(s\) per process in force|at fail-safe quota)/ },
+    ] },
+    { n: 6, title: 'The totals', notes: [
+      { when: /errors +: 0/, text: `${num(f.requests)} requests since the last restart, 0 errors.`, mark: /(requests +: \d+|errors +: 0)/ },
+      { when: /0 by the lost-interrupt watchdog/, text: 'No completion had to be found by the watchdog: no interrupt was lost.', mark: /0 by the lost-interrupt watchdog/ },
+    ] },
+  ];
+}
+let ACTS, T0, T1;                    // recording time shown: from T0 to T1
+function cues() {
+  ACTS = script();
+  const t = new VCTerm.Term(CAST.cols, CAST.rows), todo = [];
+  for (const a of ACTS) { todo.push({ re: new RegExp(`=== ${a.n}\\. `), set: v => a.at = v }); for (const n of a.notes) todo.push({ re: n.when, set: v => n.at = v, act: a }); }
+  let k = 0;
+  for (const [time, s] of CAST.events) {
+    t.feed(s);
+    while (k < todo.length) {
+      const q = todo[k]; let hit = false;
+      for (let y = 0; y < CAST.rows && !hit; y++) hit = new RegExp(q.re.source, 'm').test(t.line(y));
+      if (!hit) break;
+      q.set(time); k++;
+    }
+  }
+  if (k < todo.length) throw Error('not found in the recording: ' + todo[k].re);
+  T0 = Math.max(0, ACTS[0].at - 1.2); T1 = CAST.events[CAST.events.length - 1][0] + 1.5;
+  ACTS.forEach((a, i) => a.end = i + 1 < ACTS.length ? ACTS[i + 1].at : T1);
+}
+
+// ---------- the live segment ----------
+const RX = 1372, RW = 512;
+function live(t, k) {                 // t: seconds into the segment, k: fade
+  const rt = T0 + t;
+  termAt(rt); termPaint();
+  g.save(); g.globalAlpha *= k;
+  g.shadowColor = 'rgba(0,0,0,.55)'; g.shadowBlur = 40; g.shadowOffsetY = 14; g.drawImage(tcv, TX, TY); g.restore();
+  const act = ACTS.filter(a => rt >= a.at).pop();
+  // marks: outline what the newest notes talk about
+  if (act) {
+    const gx = TX + PAD, gy = TY + TBAR + 14;
+    for (const n of act.notes) {
+      const age = rt - n.at, hold = n.hold || 6;
+      if (!n.mark || age < 0 || age > hold) continue;
+      const a = Math.min(ease(age / .35), ease((hold - age) / .5)) * k;
+      for (const m of findOnScreen(n.mark)) {
+        g.save(); g.globalAlpha = a; rrect(g, gx + m.col * CWID - 6, gy + m.row * ROWH - 1, m.n * CWID + 12, ROWH + 2, 6);
+        g.strokeStyle = C.blue; g.lineWidth = 2.5; g.shadowColor = C.blue; g.shadowBlur = 14; g.stroke(); g.restore();
+      }
+    }
+  }
+  // the column on the right
+  g.save(); g.globalAlpha *= k;
+  if (MARK) g.drawImage(MARK, RX, 40, 40, 40);
+  text('devc-vcrypto', RX + (MARK ? 54 : 0), 62, `600 26px ${SANS}`, C.ink);
+  text('virtio-crypto driver · QNX OS 8.0', RX + (MARK ? 54 : 0), 86, `400 16px ${SANS}`, C.mute);
+  let y = 150;
+  for (const a of ACTS) {
+    const on = act && a.n === act.n, done = act && a.n < act.n;
+    g.fillStyle = on ? C.blue : done ? C.pass : C.line; g.fillRect(RX, y - 13, 10, 10);
+    text(`${a.n}`, RX + 26, y - 3, `600 17px ${MONO}`, on ? C.ink : done ? C.mute : C.dim);
+    text(a.title, RX + 50, y - 3, `${on ? 600 : 400} 18px ${SANS}`, on ? C.ink : done ? C.mute : C.dim);
+    y += 31;
+  }
+  g.fillStyle = C.line; g.fillRect(RX, y + 6, RW, 1.5);
+  if (act) {
+    const ta = ease((rt - act.at) / .5);
+    let yy = y + 68;
+    for (const l of wrap(act.title, `600 38px ${SANS}`, RW)) { text(l, RX, yy + (1 - ta) * 12, `600 38px ${SANS}`, C.ink, 'left', ta); yy += 46; }
+    yy += 14;
+    for (const n of act.notes) {
+      const age = rt - n.at; if (age < 0) continue;
+      const a = ease(age / .45), newest = !act.notes.some(o => o.at > n.at && rt >= o.at);
+      const font = `400 23px ${SANS}`, lines = wrap(n.text, font, RW - 26);
+      g.save(); g.globalAlpha *= a; g.fillStyle = newest ? C.blue : C.dim; g.fillRect(RX, yy - 17, 4, lines.length * 31 - 8); g.restore();
+      for (const l of lines) { text(l, RX + 22, yy + (1 - a) * 8, font, newest ? C.ink : C.mute, 'left', a); yy += 31; }
+      yy += 17;
+    }
+  }
+  // what is real, always in view
+  const foot = ['Real: QNX OS 8.0 in QEMU, the driver, every command and number.', 'The device is QEMU’s virtio-crypto, backed by software crypto.', 'Staged: the order of the commands and the pauses.'];
+  foot.forEach((l, i) => text(l, RX, 938 + i * 22, `400 15px ${SANS}`, C.dim));
+  // progress: six acts on one line
+  const bx = TX, bw = W - 2 * TX, by = 1036, dur = T1 - T0;
+  g.fillStyle = C.line; g.fillRect(bx, by, bw, 4);
+  g.fillStyle = C.blue; g.fillRect(bx, by, bw * clamp(t / dur, 0, 1), 4);
+  for (const a of ACTS) {
+    const x = bx + bw * (a.at - T0) / dur, on = act && a.n === act.n;
+    g.fillStyle = rt >= a.at ? C.blue : C.dim; g.fillRect(x - 1, by - 6, 2, 16);
+    text(`${a.n}`, x + 8, by - 10, `600 14px ${MONO}`, on ? C.ink : C.dim);
+  }
+  const mm = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+  text(`recording ${mm(Math.max(0, rt))} of ${mm(T1)}`, W - TX, by + 28, `400 14px ${MONO}`, C.mute, 'right');
+  g.restore();
+}
+
+// ---------- cards ----------
+function brand(a) { if (MARK) { g.save(); g.globalAlpha *= a; g.drawImage(MARK, 120, 96, 46, 46); g.restore(); } text('devc-vcrypto', 182, 130, `600 30px ${SANS}`, C.ink, 'left', a); }
+function mono(lines, x, y, w, a, hi = []) {
+  const h = lines.length * 40 + 44;
+  g.save(); g.globalAlpha *= a; rrect(g, x, y, w, h, 14); g.fillStyle = T.bg; g.fill(); g.strokeStyle = C.line; g.lineWidth = 1.5; g.stroke(); g.restore();
+  lines.forEach((l, i) => text(l, x + 30, y + 54 + i * 40, `400 25px ${MONO}`, hi.includes(i) ? T.g : T.fg, 'left', a));
+  return h;
+}
+function hook(t) {
+  const R = D.resilience; brand(ease(t / .6));
+  const head = ['I made the crypto driver exit 100 times during one update.', 'Then a second device returned a wrong answer and reported success.', 'The installed image still matched the source, byte for byte.'];
+  head.forEach((l, i) => { const a = ease((t - .5 - i * 1.5) / .7); text(l, 120, 252 + i * 76 + (1 - a) * 14, `600 52px ${SANS}`, i === 2 ? C.pass : C.ink, 'left', a); });
+  const a = ease((t - 5.2) / .7);
+  mono([R.verified, R.installed, R.source, R.current], 120, 520 + (1 - a) * 14, 1680, a, [2, 3]);
+  text('Unedited lines of evidence/resilience-recheck.log. One installer process, the same PID from start to end.', 120, 800, `400 24px ${SANS}`, C.soft, 'left', a);
+  const b = ease((t - 6.4) / .7);
+  text('What is real: QNX OS 8.0 in QEMU, an Arm guest with two virtio-crypto devices backed by software crypto.', 120, 884, `400 22px ${SANS}`, C.mute, 'left', b);
+  text('What is injected: the 100 exits and the flipped bit come from a test-only build of the driver. The update is random test data.', 120, 918, `400 22px ${SANS}`, C.mute, 'left', b);
+}
+function bridge(t) {
+  brand(1);
+  const a = ease(t / .6), b = ease((t - 1.1) / .6), c = ease((t - 2.2) / .6);
+  text('Next: the driver underneath, while it runs.', 120, 440 + (1 - a) * 14, `600 60px ${SANS}`, C.ink, 'left', a);
+  text('One terminal on QNX OS 8.0. Recorded once with scripts/live.sh and replayed here at its own speed, unedited.', 120, 550, `400 30px ${SANS}`, C.soft, 'left', b);
+  text('Top of the terminal: vctop, a live view that reads the driver four times a second.', 120, 640, `400 28px ${SANS}`, C.mute, 'left', c);
+  text('Bottom: each command of the scenario and its output, as it runs.', 120, 684, `400 28px ${SANS}`, C.mute, 'left', c);
+  text('Right: what to look at.', 120, 728, `400 28px ${SANS}`, C.mute, 'left', c);
+}
+function tally(t) {
+  const f = D.facts; brand(1);
+  text('What you just saw, in numbers', 120, 262, `600 56px ${SANS}`, C.ink, 'left', ease(t / .6));
+  const rows = [
+    [num(f.served), `requests counted on the dashboard: three interfaces, ${f.driverPids} driver processes in a row`],
+    ['0', 'device errors, and 0 completions that the lost-interrupt watchdog had to find'],
+    ['2', `driver crashes under load; seen back after ${f.restartGapsMs.map(x => num(x) + ' ms').join(' and ')}; 0 failed operations`],
+    [String(f.limited.length), 'hoarding processes limited by the guard; a new client still passed its known-answer test'],
+    ['5 s', 'after the guard was killed, the driver applied its own fail-safe quota'],
+  ];
+  rows.forEach(([n, l], i) => { const a = ease((t - .7 - i * .55) / .6), y = 372 + i * 86;
+    text(n, 330, y + (1 - a) * 10, `600 54px ${SANS}`, i === 1 ? C.pass : C.blue, 'right', a); text(l, 366, y - 6 + (1 - a) * 10, `400 28px ${SANS}`, C.soft, 'left', a); });
+  const a = ease((t - 4.3) / .6);
+  text('The recording and its log are in the repository. Anyone can check them:', 120, 842, `400 26px ${SANS}`, C.mute, 'left', a);
+  mono(['node tests/check-live.cjs'], 120, 868, 620, a);
+}
+function outro(t) {
+  const v = D.more; brand(1);
+  text('Tested, and not tested', 120, 262, `600 56px ${SANS}`, C.ink, 'left', ease(t / .6));
+  const L = [
+    [C.pass, `QNX OS 8.0 in QEMU: x86_64 (PCI, MSI-X) and AArch64 (virtio-mmio). ${v.msixChecks} MSI-X checks, four cases with injected faults.`],
+    [C.pass, `The whole scripted demo with this build: ${v.adversarialChecks} adversarial checks and ${num(v.fuzzMessages)} fuzzed messages, no crash, no hang.`],
+    [C.warn, 'Not tested: physical hardware, and a hypervisor such as the QNX Hypervisor.'],
+    [C.warn, 'AES-CBC only: that is what QEMU’s device offers. One request in flight per device.'],
+  ];
+  L.forEach(([col, l], i) => { const a = ease((t - .6 - i * .5) / .6), y = 362 + i * 70; g.save(); g.globalAlpha = a; g.fillStyle = col; g.fillRect(120, y - 20, 12, 12); g.restore();
+    text(l, 152, y - 6 + (1 - a) * 10, `400 28px ${SANS}`, C.soft, 'left', a); });
+  const a = ease((t - 3.2) / .6);
+  text('Open source (Apache-2.0), with a step-by-step codelab.', 120, 720, `600 36px ${SANS}`, C.ink, 'left', a);
+  text(D.repo, 120, 778, `400 30px ${MONO}`, C.blue, 'left', a);
+  text('QNX Global Hackathon 2026 · Low-level Software', 120, 880, `400 24px ${SANS}`, C.mute, 'left', a);
+}
+
+// ---------- timeline ----------
+function build() {
+  const segs = [
+    { label: 'hook', dur: 11, draw: hook },
+    { label: 'bridge', dur: 6.5, draw: bridge },
+    { label: 'live', dur: T1 - T0, draw: live, live: true },
+    { label: 'tally', dur: 11, draw: tally },
+    { label: 'outro', dur: 9.5, draw: outro },
+  ];
+  let t0 = 0; for (const s of segs) { s.t0 = t0; t0 += s.dur; }
+  return { segs, total: t0 };
+}
+function frame(Tm, TL) {
+  background(Tm);
+  const seg = TL.segs.find(s => Tm >= s.t0 && Tm < s.t0 + s.dur) || TL.segs[TL.segs.length - 1], t = Tm - seg.t0;
+  const k = Math.min(ease(t / .5), ease((seg.dur - t) / .5));
+  if (seg.live) seg.draw(t, k); else { g.save(); g.globalAlpha = k; seg.draw(t); g.restore(); }
+}
+
+(async () => {
+  try {
+    D = await (await fetch('/data.json')).json();
+    CAST = VCTerm.parseCast(await (await fetch('/cast')).text());
+    MARK = await img('/mark.svg');
+    await document.fonts.load(`600 40px ${SANS}`); await document.fonts.load(`400 20px ${MONO}`); await document.fonts.load(`700 20px ${MONO}`);
+    termSetup(); cues();
+    const TL = build();
+    if (P.has('still')) {
+      frame(parseFloat(P.get('still')), TL);
+      if (P.get('still') === '0') log(TL.segs.map(s => `${s.label} ${s.t0.toFixed(1)}+${s.dur.toFixed(1)}`).join(', ') + ' = ' + TL.total.toFixed(1) + ' s; live shows recording ' + T0.toFixed(1) + '..' + T1.toFixed(1)
+        + '; acts at ' + ACTS.map(a => (TL.segs[2].t0 + a.at - T0).toFixed(1)).join(' ') + '; cell ' + CWID.toFixed(2) + ' px, terminal ' + TW + 'x' + TH);
+      return;
+    }
+    if (!P.has('render')) { const t0 = performance.now(); const loop = () => { frame(((performance.now() - t0) / 1000) % TL.total, TL); requestAnimationFrame(loop); }; loop(); return; }
+    const n = Math.ceil(TL.total * FPS); log(`rendering ${n} frames (${TL.total.toFixed(1)} s)`);
+    const chunks = [];
+    const enc = new VideoEncoder({ output: c => { const d = new Uint8Array(c.byteLength); c.copyTo(d); chunks.push({ ts: c.timestamp, key: c.type === 'key', data: d }); }, error: e => log('FATAL encoder ' + e) });
+    const cfg = { codec: 'vp09.00.40.08', width: W, height: H, bitrate: 8e6, bitrateMode: 'variable', framerate: FPS, latencyMode: 'realtime' };
+    const sup = await VideoEncoder.isConfigSupported(cfg); if (!sup.supported) return log('FATAL vp9 not supported');
+    enc.configure(cfg);
+    for (let i = 0; i < n; i++) {
+      frame(i / FPS, TL);
+      const vf = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+      enc.encode(vf, { keyFrame: i % (FPS * 2) === 0 }); vf.close();
+      while (enc.encodeQueueSize > 6) await new Promise(r => setTimeout(r, 2));
+      if (i % 900 === 0) log(`frame ${i}/${n}`);
+    }
+    await enc.flush();
+    const webm = muxWebM(chunks, W, H, TL.total * 1000, FPS);
+    await fetch('/upload?name=' + encodeURIComponent(P.get('name') || 'vcrypto-live.webm'), { method: 'POST', body: webm });
+  } catch (e) { log('FATAL ' + (e && e.stack || e)); }
+})();
+</script></body></html>

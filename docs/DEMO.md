@@ -1,4 +1,13 @@
-# The missing 105
+# The demo films
+
+**The live cut (14 Dec 2026, 2:38).** One terminal session on QNX OS 8.0, recorded once and
+replayed unedited at its own speed, with a column that says what to look at:
+`node video/live.js render`, described in [video/LIVE.md](../video/LIVE.md). It is the only cut
+that shows MSI-X, `/dev/crypto` and the live view. It shows request rates and restart gaps of
+this driver; these are measurements of the project's own software in an emulated VM (see the
+README, "Timing"), and nothing in it measures QNX. The two earlier films are described below.
+
+## The missing 105
 
 The current film follows two genuine speed messages from [the ECU recording](../evidence/ecu-run.log).
 The receiver could verify one of them. The [Arm experiment](PAIR.md) shows how a running
@@ -52,7 +61,7 @@ bash scripts/demo.sh N | while IFS= read -r l; do printf '%s\t%s\n' "$EPOCHREALT
 | # | chapter | source | what it shows |
 |---|---|---|---|
 | – | Hook | `demo.sh 7` | The driver is killed twice during an OTA install; the installed image is still bit-exact |
-| – | Context | drawn | Cars run several OSes as VMs; virtio-crypto is the standard device; no public QNX OS 8.0 driver found |
+| – | Context | drawn | Cars run several OSes as VMs; virtio-crypto is the standard device; the QNX SDP 8.0 has no driver for it (the rendered file still says "no public driver found", and a later caption "47 failure modes" where the table now has 57: render it again before using it) |
 | 01 | Driver | `demo.sh 1` | `1af4:1054` found by libpci, `/dev/vcrypto` mode 0660 owned by uid 100, the status page with interrupt-driven completions |
 | 02 | Correctness | `demo.sh 2` | NIST SP 800-38A vectors, then random requests compared with OpenSSL |
 | 03 | qcrypto | `demo.sh 3` | One tag in `qcrypto.conf` moves a program onto the device |

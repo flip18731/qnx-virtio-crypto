@@ -1,5 +1,6 @@
 # Build with the QNX SDP 8.0 toolchain (source qnxsdp-env.sh, or scripts/env.sh).
-#   make                 -> build/x86_64/{devc-vcrypto,vctest,vcdemo,qcrypto-vcrypto.so,vcadv,vccombo,vcfuzz,vcota,vcguard,vcabuse,vcbench,vcsecoc}
+#   make                 -> build/x86_64/{devc-vcrypto,vctest,vcdemo,qcrypto-vcrypto.so,vcadv,vccombo,vcfuzz,vcota,vcguard,vcabuse,vcbench,vcsecoc,
+#                           devcrypto-vcrypto.so,vcdevcr,vctop}
 #   make ARCH=aarch64le  -> build/aarch64le/...   (QEMU virt, virtio-mmio: see docs/AARCH64.md)
 #   make EXTRA_CFLAGS=-g
 #   make PLUGIN_NO_KEY_CACHE=1  -> plugin keeps no key copy (no transparent reconnect after a driver restart)
@@ -20,7 +21,8 @@ PLUGIN_DEFS := $(if $(filter 1,$(PLUGIN_NO_KEY_CACHE)),-DVCRYPTO_NO_KEY_CACHE)
 DRV_SRC := driver/main.c driver/vcrypto_hw.c driver/virtio_pci.c driver/startup_test.c
 DRV_HDR := driver/virtio.h driver/vcrypto_hw.h driver/log.h include/vcrypto.h
 
-all: $(OUT)/devc-vcrypto $(OUT)/vctest $(OUT)/qcrypto-vcrypto.so $(OUT)/vcdemo $(OUT)/vcadv $(OUT)/vccombo $(OUT)/vcfuzz $(OUT)/vcota $(OUT)/vcguard $(OUT)/vcabuse $(OUT)/vcbench $(OUT)/vcsecoc
+all: $(OUT)/devc-vcrypto $(OUT)/vctest $(OUT)/qcrypto-vcrypto.so $(OUT)/vcdemo $(OUT)/vcadv $(OUT)/vccombo $(OUT)/vcfuzz $(OUT)/vcota $(OUT)/vcguard $(OUT)/vcabuse $(OUT)/vcbench $(OUT)/vcsecoc \
+     $(OUT)/devcrypto-vcrypto.so $(OUT)/vcdevcr $(OUT)/vctop
 
 $(OUT):
 	mkdir -p $@
@@ -45,11 +47,34 @@ $(LAB)/vc-fault: $(DRV_SRC) $(DRV_HDR) tests/admission-fault.c Makefile | $(LAB)
 $(LAB)/vc-stream: tests/admission-stream.c tools/vcprovider.h Makefile | $(LAB)
 	$(CC) $(CFLAGS) -o $@ tests/admission-stream.c -lqcrypto
 
+# Test-only driver for the MSI-X paths that QEMU's device never takes by itself (docs/MSIX.md)
+MSIX := build/msix/$(ARCH)
+.PHONY: msix-tests
+msix-tests: $(OUT)/devc-vcrypto $(MSIX)/vc-msix-fault
+
+$(MSIX):
+	mkdir -p $@
+
+$(MSIX)/vc-msix-fault: $(DRV_SRC) $(DRV_HDR) tests/msix-fault.c Makefile | $(MSIX)
+	$(CC) $(CFLAGS) -o $@ $(DRV_SRC) tests/msix-fault.c -Wl,--wrap=virtio_pci_msix_on -Wl,--wrap=pci_device_cfg_cap_enable -lpci -lslog2
+
 $(OUT)/vctest: tools/vctest.c include/vcrypto.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) -o $@ tools/vctest.c -lcrypto
 
 $(OUT)/qcrypto-vcrypto.so: plugin/qcrypto_vcrypto.c include/vcrypto.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) $(PLUGIN_DEFS) -shared -fPIC -o $@ plugin/qcrypto_vcrypto.c -Wl,--whole-archive -lqcrypto_pluginS -Wl,--no-whole-archive -lqcrypto
+
+# backend plugin for the QNX devcrypto service: /dev/crypto runs AES on the device, through the driver
+$(OUT)/devcrypto-vcrypto.so: plugin/devcrypto_vcrypto.c include/vcrypto.h Makefile | $(OUT)
+	$(CC) $(CFLAGS) -shared -fPIC -o $@ plugin/devcrypto_vcrypto.c
+
+# live view of the driver: device, interrupts, clients, events (one read-only devctl per refresh)
+$(OUT)/vctop: tools/vctop.c include/vcrypto.h Makefile | $(OUT)
+	$(CC) $(CFLAGS) -Iinclude -o $@ tools/vctop.c
+
+# cryptodev client that checks /dev/crypto against OpenSSL and the driver's request counter
+$(OUT)/vcdevcr: tests/devcr.c include/vcrypto.h Makefile | $(OUT)
+	$(CC) $(CFLAGS) -Iinclude -o $@ tests/devcr.c -ldevcr-ioctl -lcrypto
 
 $(OUT)/vcdemo: tools/vcdemo.c tools/vcprovider.h Makefile | $(OUT)
 	$(CC) $(CFLAGS) -o $@ tools/vcdemo.c -lqcrypto

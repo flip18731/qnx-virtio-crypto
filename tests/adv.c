@@ -1,5 +1,5 @@
 /* adv - adversarial / negative / concurrency regression tests for /dev/vcrypto
- *   adv malformed | session | conc N ITERS | kill N | storm N | io
+ *   adv malformed | session | conc N ITERS | kill N | storm N | io | prio | watch | depth THREADS ITERS
  * SPDX-License-Identifier: Apache-2.0 */
 #include <errno.h>
 #include <fcntl.h>
@@ -13,6 +13,7 @@
 #include <devctl.h>
 #include <sys/iomsg.h>
 #include <sys/neutrino.h>
+#include <sys/syspage.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <openssl/evp.h>
@@ -407,18 +408,311 @@ static int t_prio(void)
             _exit(0);
         }
         char c = 0; (void)!read(pfd[0], &c, 1); close(pfd[0]); close(pfd[1]);
-        static vcrypto_clients_t cl;
-        int mfd = open(VCRYPTO_PATH, O_RDONLY), rc = devctl(mfd, DCMD_VCRYPTO_CLIENTS, &cl, sizeof(cl), NULL);
+        /* The viewer's snapshot, not DCMD_VCRYPTO_CLIENTS: that one is a monitor's
+           poll, and a test must not arm the driver's fail-safe (-F). */
+        static vcrypto_watch_t w;
+        int mfd = open(VCRYPTO_PATH, O_RDONLY), rc = devctl(mfd, DCMD_VCRYPTO_WATCH, &w, sizeof(w), NULL);
         close(mfd);
+        const vcrypto_clients_t *cl = &w.clients;
         uint32_t sent = 0, served = 0;
-        for (unsigned i = 0; rc == EOK && i < cl.count; i++)
-            if (cl.c[i].pid == kid) { sent = cl.c[i].prio_max; served = cl.c[i].served_prio_max; }
+        for (unsigned i = 0; rc == EOK && i < cl->count; i++)
+            if (cl->c[i].pid == kid) { sent = cl->c[i].prio_max; served = cl->c[i].served_prio_max; }
         kill(kid, SIGKILL); waitpid(kid, NULL, 0);
         char name[96];
         snprintf(name, sizeof(name), "P%u client at priority %d: measured driver thread priority %u", k + 1, p, served);
         CHECK(name, c == 'y' && rc == EOK && sent == (uint32_t)p && served == (uint32_t)p,
               "requests ok=%c, sent at %u, driver thread ran at %u", c, sent, served);
     }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* -q: several requests in the device at once. For a driver started with
+   -q 2..8; the counters come from the driver's own status page. */
+typedef struct {
+    int ok;
+    unsigned depth, now, peak;
+    unsigned long long with[8], waits, urgent, wd, errors, requests;
+} dstat_t;
+
+static dstat_t dstat(void)
+{
+    dstat_t d; memset(&d, 0, sizeof(d));
+    static char t[4096];
+    int fd = open(VCRYPTO_PATH, O_RDONLY);
+    ssize_t n = fd >= 0 ? read(fd, t, sizeof(t) - 1) : -1;
+    if (fd >= 0) close(fd);
+    if (n <= 0) return d;
+    t[n] = 0;
+    char *l;
+    if ((l = strstr(t, "\nrequests       : "))) d.requests = strtoull(l + 18, NULL, 10);
+    if ((l = strstr(t, "\nerrors         : "))) d.errors = strtoull(l + 18, NULL, 10);
+    if ((l = strstr(t, " woken by interrupt, "))) d.wd = strtoull(l + 21, NULL, 10);
+    if ((l = strstr(t, "\nin flight      : at most ")) == NULL) return d;
+    d.depth = (unsigned)strtoul(l + 26, &l, 10);
+    if (d.depth < 2 || d.depth > 8 || sscanf(l, " (-q), now %u, peak %u", &d.now, &d.peak) != 2) return d;
+    if ((l = strstr(l, "were in flight: ")) == NULL) return d;
+    l += 16;
+    for (unsigned k = 0; k < d.depth; k++) { d.with[k] = strtoull(l, &l, 10); if (*l == '/') l++; }
+    if (sscanf(l, "; %llu waits for a slot, %llu urgent", &d.waits, &d.urgent) != 2) return d;
+    d.ok = 1;
+    return d;
+}
+
+typedef struct {
+    int fd, kl, prio, iters, tolerant;  /* tolerant: ENOENT / EBADF end the loop (session or fd gone) */
+    int flood;                          /* send without pause: no fresh input, result checked once */
+    uint32_t maxlen;                    /* 0: always 64 KiB */
+    uint64_t sid;
+    uint8_t key[32];
+    long bad, errs, done, last_rc;
+    uint64_t worst;                     /* slowest round trip, ClockCycles */
+    volatile int finished;
+} dwork_t;
+
+static void *dworker(void *a)
+{
+    dwork_t *w = a;
+    if (w->prio) {
+        struct sched_param sp = { .sched_priority = w->prio };
+        pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    }
+    uint8_t *in = malloc(VCRYPTO_MAX_DATA), *hw = malloc(VCRYPTO_MAX_DATA), *sw = malloc(VCRYPTO_MAX_DATA);
+    unsigned seed = (unsigned)(uintptr_t)w ^ (unsigned)getpid();
+    for (int i = 0; (w->iters == 0 || i < w->iters) && !g_stop && in && hw && sw; i++) {
+        uint8_t iv[16];
+        uint32_t len = w->maxlen ? 16u * (1u + (uint32_t)rand_r(&seed) % (w->maxlen / 16)) : VCRYPTO_MAX_DATA;
+        if (!w->flood || i == 0) { RAND_bytes(iv, 16); RAND_bytes(in, (int)len); }
+        int st = -1;
+        uint64_t t0 = ClockCycles();
+        int rc = ciph(w->fd, w->sid, iv, 16, in, hw, len, &st);
+        uint64_t dt = ClockCycles() - t0;
+        w->last_rc = rc;
+        if (w->tolerant && (rc == ENOENT || rc == EBADF)) break;
+        if (rc || st) { w->errs++; if (w->errs < 4) fprintf(stderr, "  worker rc=%d st=%d\n", rc, st); continue; }
+        if (dt > w->worst) w->worst = dt;
+        if (!w->flood || i == 0 || (i & 63) == 0) {
+            sw_cbc(1, w->key, w->kl, iv, in, sw, (int)len);
+            if (memcmp(hw, sw, len)) { w->bad++; if (w->bad < 4) fprintf(stderr, "  MISMATCH len=%u\n", len); }
+        }
+        w->done++;
+    }
+    free(in); free(hw); free(sw);
+    w->finished = 1;
+    return NULL;
+}
+
+/* its own descriptor and its own AES-CBC session with a random key */
+static int dwork_init(dwork_t *w, int iters, uint32_t maxlen, int prio)
+{
+    memset(w, 0, sizeof(*w));
+    w->fd = vopen();
+    w->kl = (int[]){16, 24, 32}[rand() % 3];
+    RAND_bytes(w->key, w->kl);
+    w->iters = iters; w->maxlen = maxlen; w->prio = prio;
+    return w->fd >= 0 ? sess(w->fd, CBC, ENC, w->key, (uint32_t)w->kl, &w->sid) : EBADF;
+}
+
+static int wait_finished(dwork_t *w, int ms)
+{
+    for (int t = 0; t < ms && !w->finished; t += 10) usleep(10000);
+    return w->finished;
+}
+
+static double us(uint64_t cycles) { return (double)cycles * 1e6 / (double)SYSPAGE_ENTRY(qtime)->cycles_per_sec; }
+
+static int t_depth(int nthreads, int iters)
+{
+    dstat_t d0 = dstat();
+    unsigned s0 = nsess_dev();
+    CHECK("D1 the driver keeps several requests in the device (-q)", d0.ok,
+          "depth %u, now %u, peak %u (start the driver with -q 2..8)", d0.depth, d0.now, d0.peak);
+    if (!d0.ok) return 1;
+
+    /* D2: many clients at once, every result checked against OpenSSL */
+    if (nthreads > 32) nthreads = 32;
+    static dwork_t w[32];
+    pthread_t t[32];
+    int setup = 0;
+    for (int i = 0; i < nthreads; i++) setup |= dwork_init(&w[i], iters, 16384, 0);
+    for (int i = 0; i < nthreads; i++) pthread_create(&t[i], NULL, dworker, &w[i]);
+    long bad = 0, errs = 0, done = 0;
+    for (int i = 0; i < nthreads; i++) {
+        pthread_join(t[i], NULL);
+        bad += w[i].bad; errs += w[i].errs; done += w[i].done;
+        sdestroy(w[i].fd, w[i].sid); close(w[i].fd);
+    }
+    dstat_t d1 = dstat();
+    CHECK("D2 parallel clients, each result == OpenSSL", setup == 0 && bad == 0 && errs == 0 && done == (long)nthreads * iters,
+          "%d threads x %d requests: %ld correct, %ld mismatches, %ld errors", nthreads, iters, done, bad, errs);
+
+    /* D3: they really were in the device together */
+    unsigned long long overlapped = 0;
+    for (unsigned k = 1; k < d1.depth; k++) overlapped += d1.with[k] - d0.with[k];
+    CHECK("D3 requests overlapped in the device", d1.ok && d1.peak >= 2 && overlapped > 0,
+          "peak %u of %u; %llu of %llu requests were submitted while others were in flight",
+          d1.peak, d1.depth, overlapped, d1.requests - d0.requests);
+    CHECK("D4 no device errors, nothing found by the watchdog, nothing left in flight",
+          d1.errors == d0.errors && d1.wd == d0.wd && d1.now == 0,
+          "errors %llu -> %llu, watchdog %llu -> %llu, in flight now %u", d0.errors, d1.errors, d0.wd, d1.wd, d1.now);
+
+    /* D5: clients killed while their requests are in the device */
+    int rounds = 8, kids = 4, killed = 0;
+    for (int r = 0; r < rounds; r++) {
+        pid_t pid[8];
+        for (int k = 0; k < kids; k++) {
+            pid[k] = fork();
+            if (pid[k] == 0) {
+                dwork_t x; dwork_init(&x, 0, 0, 0);
+                for (;;) dworker(&x);
+            }
+        }
+        usleep(150000 + 50000 * (r % 4));
+        for (int k = 0; k < kids; k++) { kill(pid[k], SIGKILL); waitpid(pid[k], NULL, 0); killed++; }
+    }
+    usleep(300000);
+    dwork_t v; int vr = dwork_init(&v, 50, 16384, 0);
+    dworker(&v); sdestroy(v.fd, v.sid); close(v.fd);
+    dstat_t d2 = dstat();
+    unsigned s2 = nsess_dev();
+    CHECK("D5 clients killed with requests in the device: driver serves on, sessions back",
+          vr == 0 && v.done == 50 && v.bad == 0 && s2 == s0 && d2.now == 0 && d2.errors == d1.errors,
+          "%d clients killed in %d rounds; afterwards %ld/50 correct, sessions %u (start %u), in flight %u, errors %llu -> %llu",
+          killed, rounds, v.done, s2, s0, d2.now, d1.errors, d2.errors);
+
+    /* D6: a session destroyed while other threads have requests on it in the device */
+    dwork_t a[3]; int fd = vopen(); uint64_t sid; uint8_t key[32]; RAND_bytes(key, 32);
+    int rc = sess(fd, CBC, ENC, key, 32, &sid);
+    for (int i = 0; i < 3; i++) {
+        memset(&a[i], 0, sizeof(a[i]));
+        a[i].fd = fd; a[i].sid = sid; a[i].kl = 32; memcpy(a[i].key, key, 32); a[i].tolerant = 1;
+        pthread_create(&t[i], NULL, dworker, &a[i]);
+    }
+    usleep(300000);
+    int drc = sdestroy(fd, sid);
+    int fin = 1; long d6bad = 0, d6errs = 0, d6done = 0;
+    for (int i = 0; i < 3; i++) { fin &= wait_finished(&a[i], 5000); d6bad += a[i].bad; d6errs += a[i].errs; d6done += a[i].done; }
+    for (int i = 0; i < 3 && fin; i++) pthread_join(t[i], NULL);
+    dstat_t d3 = dstat();
+    CHECK("D6 session destroyed under requests in flight: they finish, later ones get ENOENT",
+          rc == 0 && drc == 0 && fin && d6bad == 0 && d6errs == 0 && a[0].last_rc == ENOENT && d3.errors == d2.errors && d3.now == 0,
+          "destroy rc=%s, %ld correct before it, %ld mismatches, %ld errors, then rc=%ld; device errors %llu -> %llu",
+          E(drc), d6done, d6bad, d6errs, a[0].last_rc, d2.errors, d3.errors);
+
+    /* D7: the descriptor closed by another thread while a request is in the device */
+    dwork_t c; int crc = dwork_init(&c, 0, 0, 0); c.tolerant = 1;
+    pthread_create(&t[0], NULL, dworker, &c);
+    usleep(300000);
+    close(c.fd);
+    int cfin = wait_finished(&c, 5000);
+    if (cfin) pthread_join(t[0], NULL);
+    dstat_t d4 = dstat();
+    CHECK("D7 descriptor closed during a request: the request is answered, nothing hangs",
+          crc == 0 && cfin && c.bad == 0 && c.errs == 0 && c.last_rc == EBADF && d4.now == 0 && nsess_dev() == s0,
+          "%ld correct, then rc=%ld; finished=%d, in flight %u", c.done, c.last_rc, cfin, d4.now);
+    close(fd);
+
+    /* D8: low-priority threads fill the device with 64 KiB requests while a
+       priority-30 client sends small ones. How often the kept last slot is needed
+       depends on the timing; vcbench load shows it under longer load. */
+    int nlow = (int)d0.depth + 2;
+    static dwork_t lo[12]; dwork_t hi;
+    g_stop = 0;
+    for (int i = 0; i < nlow; i++) { dwork_init(&lo[i], 0, 0, 10); lo[i].flood = 1; pthread_create(&t[i], NULL, dworker, &lo[i]); }
+    usleep(200000);
+    dstat_t d5 = dstat();
+    int hrc = dwork_init(&hi, 300, 1024, 30);
+    pthread_t ht; pthread_create(&ht, NULL, dworker, &hi); pthread_join(ht, NULL);
+    dstat_t d6 = dstat();
+    g_stop = 1;
+    long lobad = 0, loerrs = 0, lodone = 0;
+    for (int i = 0; i < nlow; i++) { pthread_join(t[i], NULL); lobad += lo[i].bad; loerrs += lo[i].errs; lodone += lo[i].done;
+                                     sdestroy(lo[i].fd, lo[i].sid); close(lo[i].fd); }
+    g_stop = 0;
+    sdestroy(hi.fd, hi.sid); close(hi.fd);
+    CHECK("D8 a priority-30 client while priority-10 clients fill the device: every result correct",
+          hrc == 0 && hi.done == 300 && hi.bad == 0 && hi.errs == 0 && lobad == 0 && loerrs == 0,
+          "priority 30: %ld/300 correct, slowest %.0f us; %d priority-10 clients: %ld correct; kept slot used %llu times, %llu waits for a slot",
+          hi.done, us(hi.worst), nlow, lodone, d6.urgent - d5.urgent, d6.waits - d5.waits);
+
+    dstat_t d7 = dstat();
+    CHECK("D9 afterwards: sessions back to the start, nothing in flight, no device errors",
+          nsess_dev() == s0 && d7.now == 0 && d7.errors == d0.errors && d7.wd == d0.wd,
+          "sessions %u (start %u), in flight %u, errors %llu, watchdog %llu", nsess_dev(), s0, d7.now, d7.errors - d0.errors, d7.wd - d0.wd);
+    printf("  in flight: peak %u of %u; submitted while 0..%u others were in flight:", d7.peak, d7.depth, d7.depth - 1);
+    for (unsigned k = 0; k < d7.depth; k++) printf(" %llu", d7.with[k] - d0.with[k]);
+    printf("\n");
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
+/* DCMD_VCRYPTO_WATCH: a viewer's snapshot. Read-only, for root or the monitor
+   uid only, and never mistaken for a monitor's poll. */
+static const vcrypto_client_stats_t *watch_me(const vcrypto_watch_t *w, pid_t pid)
+{
+    for (unsigned i = 0; i < w->clients.count; i++)
+        if (w->clients.c[i].pid == pid && (w->clients.c[i].flags & VCRYPTO_CLIENT_OPEN)) return &w->clients.c[i];
+    return NULL;
+}
+
+static int t_watch(void)
+{
+    static vcrypto_watch_t a, b;
+    int ro = open(VCRYPTO_PATH, O_RDONLY);
+    int rc = devctl(ro, DCMD_VCRYPTO_WATCH, &a, sizeof(a), NULL);
+    CHECK("W1 snapshot on a read-only descriptor", rc == EOK && a.driver_pid > 0 && a.clients.count >= 1 &&
+          memchr(a.irq_how, 0, sizeof(a.irq_how)) != NULL && a.irq_how[0] != 0 && watch_me(&a, getpid()) != NULL,
+          "rc=%s, driver pid %d, %u client(s), interrupt: %s", E(rc), (int)a.driver_pid, a.clients.count,
+          rc == EOK ? a.irq_how : "-");
+
+    int fd = vopen(); uint64_t sid = 0;
+    uint8_t iv[16] = {0}, in[64] = {0}, out[64];
+    int ok = fd >= 0 && sess(fd, CBC, ENC, K16, 16, &sid) == EOK && ciph(fd, sid, iv, 16, in, out, sizeof(in), NULL) == EOK;
+    rc = devctl(ro, DCMD_VCRYPTO_WATCH, &b, sizeof(b), NULL);
+    const vcrypto_client_stats_t *m0 = watch_me(&a, getpid()), *m1 = rc == EOK ? watch_me(&b, getpid()) : NULL;
+    CHECK("W2 one request moves exactly the counters it should",
+          ok && rc == EOK && m0 && m1 && b.requests == a.requests + 1 && b.bytes == a.bytes + sizeof(in) &&
+          b.errors == a.errors && m1->ciphers == m0->ciphers + 1 && m1->bytes == m0->bytes + sizeof(in) &&
+          m1->sessions == m0->sessions + 1 && b.sessions_open == a.sessions_open + 1,
+          "request ok=%d rc=%s; driver requests %llu -> %llu, bytes +%llu; this client's requests +%llu, sessions %u -> %u",
+          ok, E(rc), (unsigned long long)a.requests, (unsigned long long)b.requests, (unsigned long long)(b.bytes - a.bytes),
+          m0 && m1 ? (unsigned long long)(m1->ciphers - m0->ciphers) : 0ull, m0 ? m0->sessions : 0, m1 ? m1->sessions : 0);
+    if (fd >= 0) close(fd);
+
+    if (a.monitor != VCRYPTO_MONITOR_NONE) {
+        NOTE("W3 a viewer is not a monitor", "skipped: a monitor is attached to this driver (state %u)", a.monitor);
+    } else {
+        for (int i = 0; i < 5 && rc == EOK; i++) rc = devctl(ro, DCMD_VCRYPTO_WATCH, &b, sizeof(b), NULL);
+        CHECK("W3 a viewer is not a monitor: five snapshots leave the fail-safe unarmed",
+              rc == EOK && b.monitor == VCRYPTO_MONITOR_NONE, "rc=%s, monitor state %u (0 = none attached)", E(rc), b.monitor);
+    }
+
+    int pfd[2];
+    if (pipe(pfd)) return 1;
+    pid_t kid = fork();
+    if (kid == 0) {
+        int r = -1;
+        /* gid 100 is the group the demo's driver gives the node to: this user may
+           use the device, and still must not see the other clients */
+        if (setgid(100) == 0 && setuid(500) == 0) {
+            int f = open(VCRYPTO_PATH, O_RDONLY);
+            static vcrypto_watch_t c;
+            r = f < 0 ? -errno : devctl(f, DCMD_VCRYPTO_WATCH, &c, sizeof(c), NULL);
+        }
+        (void)!write(pfd[1], &r, sizeof(r));
+        _exit(0);
+    }
+    int r = -1;
+    (void)!read(pfd[0], &r, sizeof(r)); close(pfd[0]); close(pfd[1]);
+    waitpid(kid, NULL, 0);
+    /* a node the user may not open at all (another group) is as good as EPERM */
+    CHECK("W4 another user of the device (uid 500, gid 100) gets no snapshot", r == EPERM || r == -EACCES || r == -EPERM,
+          "%s", r < 0 ? (r == -1 ? "could not drop to uid 500" : "open refused") : E(r));
+
+    uint32_t small[8];
+    rc = devctl(ro, DCMD_VCRYPTO_WATCH, small, sizeof(small), NULL);
+    CHECK("W5 a reply buffer that is too small is refused", rc != EOK, "rc=%s", E(rc));
+    close(ro);
     return 0;
 }
 
@@ -469,7 +763,12 @@ static int t_io(void)
     char a[2048], b[2048]; ssize_t na = read(fd, a, sizeof a);
     lseek(fd, 0, SEEK_SET);
     ssize_t nb = 0, r; while ((r = read(fd, b + nb, 1)) == 1) nb++;
-    CHECK("R3 1-byte reads give same length as bulk read", nb == na && na > 0, "bulk=%zd bytewise=%zd", na, nb);
+    /* The page is built anew for every read and its uptime line grows by a digit
+       at 10 s, 100 s, ...: a page read again right after the 1-byte reads may
+       be the one they ended on. */
+    ssize_t na2 = pread(fd, a, sizeof a, 0);
+    CHECK("R3 1-byte reads give same length as bulk read", (nb == na || nb == na2) && na > 0,
+          "bulk=%zd bytewise=%zd bulk after=%zd", na, nb, na2);
     off_t o = lseek(fd, 1000000000LL, SEEK_SET); r = read(fd, a, 100);
     CHECK("R3b read at offset 1e9 returns 0", r == 0, "lseek=%lld read=%zd errno=%d", (long long)o, r, r < 0 ? errno : 0);
     o = lseek(fd, 0x7fffffffffffff00LL, SEEK_SET); r = read(fd, a, 100);
@@ -511,7 +810,7 @@ static int t_io(void)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) { fprintf(stderr, "usage: adv malformed|session|conc N ITERS|kill N|storm N|io|prio\n"); return 2; }
+    if (argc < 2) { fprintf(stderr, "usage: adv malformed|session|conc N ITERS|kill N|storm N|io|prio|watch|depth THREADS ITERS\n"); return 2; }
     srand(time(NULL) ^ getpid());
     if (!strcmp(argv[1], "malformed")) t_malformed();
     else if (!strcmp(argv[1], "session")) t_session();
@@ -520,6 +819,8 @@ int main(int argc, char **argv)
     else if (!strcmp(argv[1], "storm")) t_storm(argc > 2 ? atoi(argv[2]) : 1000);
     else if (!strcmp(argv[1], "io")) t_io();
     else if (!strcmp(argv[1], "prio")) t_prio();
+    else if (!strcmp(argv[1], "watch")) t_watch();
+    else if (!strcmp(argv[1], "depth")) t_depth(argc > 2 ? atoi(argv[2]) : 12, argc > 3 ? atoi(argv[3]) : 100);
     printf("summary: %d pass, %d fail\n", npass, nfail);
     return nfail ? 1 : 0;
 }

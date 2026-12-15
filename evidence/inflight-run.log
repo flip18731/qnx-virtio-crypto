@@ -1,0 +1,179 @@
+QNX qnxdev 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+=== driver: devc-vcrypto -K -q 4 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+in flight      : at most 4 (-q), now 0, peak 0; submitted while 0/1/2/3 others were in flight: 0/0/0/0; 0 waits for a slot, 0 urgent
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcadv depth 12 100
+[PASS] D1 the driver keeps several requests in the device (-q): depth 4, now 0, peak 0 (start the driver with -q 2..8)
+[PASS] D2 parallel clients, each result == OpenSSL: 12 threads x 100 requests: 1200 correct, 0 mismatches, 0 errors
+[PASS] D3 requests overlapped in the device: peak 3 of 4; 687 of 1200 requests were submitted while others were in flight
+[PASS] D4 no device errors, nothing found by the watchdog, nothing left in flight: errors 0 -> 0, watchdog 0 -> 0, in flight now 0
+[PASS] D5 clients killed with requests in the device: driver serves on, sessions back: 32 clients killed in 8 rounds; afterwards 50/50 correct, sessions 0 (start 0), in flight 0, errors 0 -> 0
+[PASS] D6 session destroyed under requests in flight: they finish, later ones get ENOENT: destroy rc=0(No error), 64 correct before it, 0 mismatches, 0 errors, then rc=2; device errors 0 -> 0
+[PASS] D7 descriptor closed during a request: the request is answered, nothing hangs: 33 correct, then rc=9; finished=1, in flight 0
+[PASS] D8 a priority-30 client while priority-10 clients fill the device: every result correct: priority 30: 300/300 correct, slowest 15284 us; 6 priority-10 clients: 683 correct; kept slot used 8 times, 136 waits for a slot
+[PASS] D9 afterwards: sessions back to the start, nothing in flight, no device errors: sessions 0 (start 0), in flight 0, errors 0, watchdog 0
+  in flight: peak 4 of 4; submitted while 0..3 others were in flight: 1381 918 569 8
+summary: 9 pass, 0 fail
+=== driver: devc-vcrypto -K -q 8 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+in flight      : at most 8 (-q), now 0, peak 0; submitted while 0/1/2/3/4/5/6/7 others were in flight: 0/0/0/0/0/0/0/0; 0 waits for a slot, 0 urgent
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcadv depth 12 100
+[PASS] D1 the driver keeps several requests in the device (-q): depth 8, now 0, peak 0 (start the driver with -q 2..8)
+[PASS] D2 parallel clients, each result == OpenSSL: 12 threads x 100 requests: 1200 correct, 0 mismatches, 0 errors
+[PASS] D3 requests overlapped in the device: peak 7 of 8; 521 of 1200 requests were submitted while others were in flight
+[PASS] D4 no device errors, nothing found by the watchdog, nothing left in flight: errors 0 -> 0, watchdog 0 -> 0, in flight now 0
+[PASS] D5 clients killed with requests in the device: driver serves on, sessions back: 32 clients killed in 8 rounds; afterwards 50/50 correct, sessions 0 (start 0), in flight 0, errors 0 -> 0
+[PASS] D6 session destroyed under requests in flight: they finish, later ones get ENOENT: destroy rc=0(No error), 82 correct before it, 0 mismatches, 0 errors, then rc=2; device errors 0 -> 0
+[PASS] D7 descriptor closed during a request: the request is answered, nothing hangs: 42 correct, then rc=9; finished=1, in flight 0
+[PASS] D8 a priority-30 client while priority-10 clients fill the device: every result correct: priority 30: 300/300 correct, slowest 8937 us; 10 priority-10 clients: 1036 correct; kept slot used 1 times, 63 waits for a slot
+[PASS] D9 afterwards: sessions back to the start, nothing in flight, no device errors: sessions 0 (start 0), in flight 0, errors 0, watchdog 0
+  in flight: peak 8 of 8; submitted while 0..7 others were in flight: 1787 844 346 193 164 108 98 1
+summary: 9 pass, 0 fail
+=== driver: devc-vcrypto -K -q 4 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+in flight      : at most 4 (-q), now 0, peak 0; submitted while 0/1/2/3 others were in flight: 0/0/0/0; 0 waits for a slot, 0 urgent
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcadv watch
+[PASS] W5 a reply buffer that is too small is refused: rc=22(Invalid argument)
+summary: 5 pass, 0 fail
+--- vcadv malformed
+[PASS] M99 sessions_open back to baseline: before=0 after=0
+summary: 54 pass, 0 fail
+--- vcadv session
+[PASS] S99 sessions_open back to baseline: base=0 now=0
+summary: 17 pass, 0 fail
+--- vcadv io
+[NOTE] R4 non-root (uid 100): exit=0 (0 = unprivileged user can open /dev/vcrypto and create sessions; 9 = setuid failed; 10 = open failed)
+summary: 9 pass, 0 fail
+--- vcadv conc 6 150
+[PASS] C3 sessions_open back to baseline after churn+SIGKILL of churner: base=0 now=0
+summary: 3 pass, 0 fail
+--- vcadv kill 10
+[PASS] R1 SIGKILL clients mid-request: sessions reclaimed: rounds=10 base=0 now=0
+summary: 1 pass, 0 fail
+--- vcadv storm 1000
+[NOTE] R2b simultaneous opens: opened 997 fds before failing (Too many open files)
+summary: 1 pass, 0 fail
+--- vcadv prio
+[PASS] P2 client at priority 7: measured driver thread priority 7: requests ok=y, sent at 7, driver thread ran at 7
+summary: 2 pass, 0 fail
+--- vccombo 4000 65536
+[PASS] combine message with 4000 parts rejected, driver alive
+--- vcfuzz 60000 20261210 4
+[PASS] F5 driver still correct after fuzzing: 0 of 20 requests wrong
+summary: 5 pass, 0 fail (240000 messages in total, seed 20261210)
+--- the driver afterwards
+sessions open  : 0
+requests       : 7773
+errors         : 0
+completions    : 1139 at once, 32342 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+in flight      : at most 4 (-q), now 0, peak 3; submitted while 0/1/2/3 others were in flight: 5481/1346/946/0; 687 waits for a slot, 0 urgent
+=== driver: devc-vcrypto -K -q 1 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench rate 5 4 65536 at -q 1
+rate: 4 client(s) x 65536-byte requests for 5.0 s: 2768 requests, 550 requests/s, 36.0 MB/s, failed 0
+--- vcbench rate 5 4 4096 at -q 1
+rate: 4 client(s) x 4096-byte requests for 5.0 s: 10362 requests, 2065 requests/s, 8.5 MB/s, failed 0
+=== driver: devc-vcrypto -K -q 4 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+in flight      : at most 4 (-q), now 0, peak 0; submitted while 0/1/2/3 others were in flight: 0/0/0/0; 0 waits for a slot, 0 urgent
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench rate 5 4 65536 at -q 4
+rate: 4 client(s) x 65536-byte requests for 5.0 s: 3490 requests, 694 requests/s, 45.5 MB/s, failed 0
+--- vcbench rate 5 4 4096 at -q 4
+rate: 4 client(s) x 4096-byte requests for 5.0 s: 15104 requests, 3008 requests/s, 12.3 MB/s, failed 0
+=== driver: devc-vcrypto -K -q 1 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench rate 5 4 65536 at -q 1
+rate: 4 client(s) x 65536-byte requests for 5.0 s: 2865 requests, 571 requests/s, 37.4 MB/s, failed 0
+--- vcbench rate 5 4 4096 at -q 1
+rate: 4 client(s) x 4096-byte requests for 5.0 s: 9780 requests, 1943 requests/s, 8.0 MB/s, failed 0
+=== driver: devc-vcrypto -K -q 4 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+in flight      : at most 4 (-q), now 0, peak 0; submitted while 0/1/2/3 others were in flight: 0/0/0/0; 0 waits for a slot, 0 urgent
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench rate 5 4 65536 at -q 4
+rate: 4 client(s) x 65536-byte requests for 5.0 s: 3281 requests, 652 requests/s, 42.7 MB/s, failed 0
+--- vcbench rate 5 4 4096 at -q 4
+rate: 4 client(s) x 4096-byte requests for 5.0 s: 13724 requests, 2732 requests/s, 11.2 MB/s, failed 0
+=== driver: devc-vcrypto -K -q 1 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench rate 5 4 65536 at -q 1
+rate: 4 client(s) x 65536-byte requests for 5.0 s: 2614 requests, 520 requests/s, 34.1 MB/s, failed 0
+--- vcbench rate 5 4 4096 at -q 1
+rate: 4 client(s) x 4096-byte requests for 5.0 s: 8575 requests, 1706 requests/s, 7.0 MB/s, failed 0
+=== driver: devc-vcrypto -K -q 4 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+in flight      : at most 4 (-q), now 0, peak 0; submitted while 0/1/2/3 others were in flight: 0/0/0/0; 0 waits for a slot, 0 urgent
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench rate 5 4 65536 at -q 4
+rate: 4 client(s) x 65536-byte requests for 5.0 s: 3337 requests, 664 requests/s, 43.5 MB/s, failed 0
+--- vcbench rate 5 4 4096 at -q 4
+rate: 4 client(s) x 4096-byte requests for 5.0 s: 11991 requests, 2387 requests/s, 9.8 MB/s, failed 0
+=== driver: devc-vcrypto -K -q 1 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench rate 5 4 65536 at -q 1
+rate: 4 client(s) x 65536-byte requests for 5.0 s: 2468 requests, 490 requests/s, 32.1 MB/s, failed 0
+--- vcbench rate 5 4 4096 at -q 1
+rate: 4 client(s) x 4096-byte requests for 5.0 s: 8934 requests, 1779 requests/s, 7.3 MB/s, failed 0
+=== driver: devc-vcrypto -K -q 4 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+in flight      : at most 4 (-q), now 0, peak 0; submitted while 0/1/2/3 others were in flight: 0/0/0/0; 0 waits for a slot, 0 urgent
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench rate 5 4 65536 at -q 4
+rate: 4 client(s) x 65536-byte requests for 5.0 s: 3521 requests, 701 requests/s, 45.9 MB/s, failed 0
+--- vcbench rate 5 4 4096 at -q 4
+rate: 4 client(s) x 4096-byte requests for 5.0 s: 14700 requests, 2925 requests/s, 12.0 MB/s, failed 0
+=== driver: devc-vcrypto -K -q 1 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench rate 5 4 65536 at -q 1
+rate: 4 client(s) x 65536-byte requests for 5.0 s: 2458 requests, 488 requests/s, 32.0 MB/s, failed 0
+--- vcbench rate 5 4 4096 at -q 1
+rate: 4 client(s) x 4096-byte requests for 5.0 s: 10106 requests, 2013 requests/s, 8.2 MB/s, failed 0
+=== driver: devc-vcrypto -K -q 4 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+in flight      : at most 4 (-q), now 0, peak 0; submitted while 0/1/2/3 others were in flight: 0/0/0/0; 0 waits for a slot, 0 urgent
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench rate 5 4 65536 at -q 4
+rate: 4 client(s) x 65536-byte requests for 5.0 s: 3540 requests, 705 requests/s, 46.2 MB/s, failed 0
+--- vcbench rate 5 4 4096 at -q 4
+rate: 4 client(s) x 4096-byte requests for 5.0 s: 15675 requests, 3118 requests/s, 12.8 MB/s, failed 0
+=== driver: devc-vcrypto -K -q 1 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench load 1000 4 at -q 1
+priority 30, alone           n=1000   min    128.4  median    322.2  p99    954.2  max   2596.3 us  failed 0
+priority 30, 4 x prio-10 load n=1000   min    338.6  median   2051.3  p99   3198.3  max   4331.7 us  failed 0
+priority 30, counted         n=1000   background requests in between: 0: 5, 1: 12, 2: 983, 3+: 0 (max 2)
+errors         : 0
+completions    : 43 at once, 7861 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+=== driver: devc-vcrypto -K -q 4 ===
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+in flight      : at most 4 (-q), now 0, peak 0; submitted while 0/1/2/3 others were in flight: 0/0/0/0; 0 waits for a slot, 0 urgent
+startup AES-CBC: PASS (6 requests, 192 bytes)
+--- vcbench load 1000 4 at -q 4
+priority 30, alone           n=1000   min    124.3  median    278.3  p99   2417.4  max   5501.5 us  failed 0
+priority 30, 4 x prio-10 load n=1000   min     89.4  median   1655.3  p99   4935.5  max   7027.7 us  failed 0
+priority 30, counted         n=1000   background requests in between: 0: 56, 1: 60, 2: 494, 3+: 390 (max 5)
+errors         : 0
+completions    : 193 at once, 7427 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+in flight      : at most 4 (-q), now 0, peak 4; submitted while 0/1/2/3 others were in flight: 3546/2325/1329/136; 962 waits for a slot, 136 urgent
+=== driver: vc-msix-fault -q 4, completions routed to the configuration vector ===
+LAB msix: completions are routed to the configuration vector (IRQ 259)
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+--- vcbench rate 5 4 4096 with completions on the wrong vector
+rate: 4 client(s) x 4096-byte requests for 5.6 s: 3939 requests, 709 requests/s, 2.9 MB/s, failed 0
+--- vctest kat and cross 5
+KAT: 0 failed
+cross-check: 0/15 requests failed
+errors         : 0
+completions    : 3870 at once, 0 woken by interrupt, 435 by the lost-interrupt watchdog, 0 by spin (-s)
+in flight      : at most 4 (-q), now 0, peak 3; submitted while 0/1/2/3 others were in flight: 1333/1313/1327/0; 1327 waits for a slot, 0 urgent
+inflight: finished

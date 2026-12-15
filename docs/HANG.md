@@ -6,7 +6,7 @@ driver itself is left waiting. This experiment tests the second case.
 
 [Recorded run](../evidence/hang-run.log) · [Guest script](../tests/hang-guest.sh) ·
 [Checker](../tests/check-hang.cjs) · [Test hook](../tests/admission-fault.c) ·
-[The timeout in the driver](../driver/vcrypto_hw.c#L190-L254)
+[The timeout in the driver](../driver/vcrypto_hw.c#L251-L306)
 
 ## How the hang is made
 
@@ -63,6 +63,8 @@ Re-running the experiment needs QNX SDP 8.0 and QEMU:
 - One recorded run. A real device can hang in other ways (an interrupt that never comes, a
   device that stops after posting part of a chain); only the missing completion is covered.
 - The timeout is a fixed value. While one request waits, the driver serves no other request on
-  that device: with one dispatch thread and one request in flight, a hang delays every client
-  of that device for up to the timeout.
+  that device: with one dispatch thread and one request in the device (the default), a hang
+  delays every client of that device for up to the timeout. With `-q` the dispatch thread
+  does not wait; other requests go on as long as the device answers them, until the timeout
+  ends the device for all of them ([INFLIGHT.md](INFLIGHT.md)). Only the default was run here.
 - After a hard crash the device could still write into memory (no SMMU confinement, roadmap).

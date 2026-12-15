@@ -6,10 +6,12 @@
  */
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/neutrino.h>
+#include <pci/cap_msix.h>
 #include "virtio.h"
 #include "log.h"
 
@@ -57,12 +59,115 @@ void dma_free(dmabuf_t *b)
     memset(b, 0, sizeof(*b));
 }
 
+/* ---- MSI-X ------------------------------------------------------------- */
+
+/* libpci loads capability modules from PCI_CAP_MODULE_DIR (default /lib/dll/pci).
+   pci-server gets that variable from the boot script; a driver started later,
+   from a shell or by SLM, may not have it. Without it, look where images keep
+   the modules. */
+static void cap_module_dir(void)
+{
+    static const char *const dirs[] = { "/lib/dll/pci", "/proc/boot", "/system/lib/dll/pci", "/usr/lib/dll/pci" };
+    if (getenv("PCI_CAP_MODULE_DIR")) return;
+    for (unsigned i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
+        char p[64];
+        snprintf(p, sizeof(p), "%s/pci_cap-0x11.so", dirs[i]);
+        if (access(p, R_OK) == 0) {
+            if (i != 0) setenv("PCI_CAP_MODULE_DIR", dirs[i], 0);   /* dirs[0] is libpci's default */
+            return;
+        }
+    }
+}
+
+/* Load the MSI-X capability module. The capability must start disabled: a
+   predecessor that was killed had no chance to turn it off. NULL: no MSI-X. */
+static pci_cap_t msix_open(virtio_pci_t *vp)
+{
+    cap_module_dir();
+    int_t idx = pci_device_find_capid(vp->bdf, CAPID_MSIX);
+    if (idx < 0) return NULL;
+    pci_cap_t cap = NULL;
+    pci_err_t r = pci_device_read_cap(vp->bdf, &cap, (uint_t)idx);
+    if (r != PCI_ERR_OK) {
+        log_info("MSI-X capability module not loaded (%s): the INTx line is used", pci_strerror(r));
+        return NULL;
+    }
+    if (pci_device_cfg_cap_isenabled(vp->hdl, cap)) {
+        r = pci_device_cfg_cap_disable(vp->hdl, pci_reqType_e_UNSPECIFIED, cap);
+        log_info("MSI-X was still enabled from a previous instance: disabled (%s)", pci_strerror(r));
+    }
+    return cap;
+}
+
+/*
+ * Two vectors when the device has them: table entry 0 for configuration
+ * changes, entry 1 for both virtqueues. The thread that wakes requesters is
+ * then never woken for anything else and has no status register to read. With
+ * a single entry it carries the virtqueues and configuration changes get no
+ * vector. Entries beyond those are marked unused, so no IRQ is taken for them.
+ */
+int virtio_pci_msix_on(virtio_pci_t *vp)
+{
+    pci_cap_t cap = vp->msix_cap;
+    if (cap == NULL) return ENOTSUP;
+    uint_t have = cap_msix_get_nirq(cap);
+    if (have == 0) return ENOTSUP;
+    unsigned want = have >= 2 ? 2 : 1;
+    for (uint_t e = want; e < have; e++) (void)cap_msix_set_irq_entry(vp->hdl, cap, e, -1);
+    pci_err_t r = pci_device_cfg_cap_enable(vp->hdl, pci_reqType_e_MANDATORY, cap);
+    pci_irq_t irqs[2] = { -1, -1 };
+    int_t n = 2;
+    if (r == PCI_ERR_OK) r = pci_device_read_irq(vp->hdl, &n, irqs);    /* in table entry order */
+    if (r != PCI_ERR_OK || n != (int_t)want) {
+        log_info("MSI-X not enabled (%s, %d IRQ(s) for %u vector(s)): the INTx line is used",
+                 pci_strerror(r), (int)n, want);
+        virtio_pci_msix_off(vp);
+        return EIO;
+    }
+    vp->nvec = want;
+    vp->vec_config = (want == 2) ? 0 : VIRTIO_MSI_NO_VECTOR;
+    vp->vec_queue = (uint16_t)(want - 1);
+    vp->irq_cfg = (want == 2) ? irqs[0] : -1;
+    vp->irq = irqs[want - 1];
+    return EOK;
+}
+
+/* Back to the INTx line: the device did not take our vectors, or shutdown. */
+void virtio_pci_msix_off(virtio_pci_t *vp)
+{
+    if (vp->msix_cap && pci_device_cfg_cap_isenabled(vp->hdl, vp->msix_cap)) {
+        (void)pci_device_cfg_cap_disable(vp->hdl, pci_reqType_e_UNSPECIFIED, vp->msix_cap);
+    }
+    vp->nvec = 0;
+    vp->vec_queue = vp->vec_config = VIRTIO_MSI_NO_VECTOR;
+    vp->irq_cfg = -1;
+    vp->irq = vp->irq_intx;
+    pci_cmd_t cmd = 0;      /* the line may have been switched off together with MSI-X on */
+    if (vp->hdl && pci_device_read_cmd(vp->bdf, &cmd) == PCI_ERR_OK && (cmd & PCI_CMD_INTX_DIS)) {
+        pci_device_write_cmd(vp->hdl, (pci_cmd_t)(cmd & ~PCI_CMD_INTX_DIS), NULL);
+    }
+}
+
+/* MSI-X table entries come out of reset masked: open the ones in use. */
+int virtio_pci_msix_unmask(virtio_pci_t *vp)
+{
+    for (unsigned e = 0; e < vp->nvec; e++) {
+        pci_err_t r = cap_msix_unmask_irq_entry(vp->hdl, vp->msix_cap, e);
+        if (r != PCI_ERR_OK && r != PCI_ERR_EALREADY) {
+            log_err("cannot unmask MSI-X table entry %u: %s", e, pci_strerror(r));
+            return EIO;
+        }
+    }
+    return EOK;
+}
+
 /* ---- device discovery and capability parsing --------------------------- */
 
 int virtio_pci_find(virtio_pci_t *vp, uint16_t did, unsigned idx)
 {
     memset(vp, 0, sizeof(*vp));
-    vp->irq = -1;
+    vp->irq = vp->irq_intx = vp->irq_cfg = -1;
+    vp->vec_queue = vp->vec_config = VIRTIO_MSI_NO_VECTOR;
     vp->bdf = pci_device_find(idx, VIRTIO_VENDOR, did, PCI_CCODE_ANY);
     if (vp->bdf == PCI_BDF_NONE) {
         return ENODEV;
@@ -149,12 +254,15 @@ int virtio_pci_find(virtio_pci_t *vp, uint16_t did, unsigned idx)
         return ENOTSUP;
     }
 
-    /* Legacy INTx line (MSI-X is left disabled: msix vectors = NO_VECTOR) */
+    /* The legacy INTx line. virtio_pci_msix_on() replaces it with MSI-X vectors
+       where it can; msix_open() comes first so that the line is what is read here. */
+    vp->msix_cap = msix_open(vp);
     pci_irq_t irqs[1];
     int_t nirq = 1;
     if (pci_device_read_irq(vp->hdl, &nirq, irqs) == PCI_ERR_OK && nirq > 0) {
         vp->irq = irqs[0];
     }
+    vp->irq_intx = vp->irq;
 
     /* Enable memory decoding + bus mastering (DMA), keep INTx enabled */
     pci_cmd_t cmd = 0;
@@ -171,7 +279,8 @@ int virtio_pci_find(virtio_pci_t *vp, uint16_t did, unsigned idx)
 int virtio_mmio_find(virtio_pci_t *vp, uint16_t did, unsigned idx, const virtio_mmio_window_t *w)
 {
     memset(vp, 0, sizeof(*vp));
-    vp->irq = -1;
+    vp->irq = vp->irq_intx = vp->irq_cfg = -1;      /* no MSI-X on this transport */
+    vp->vec_queue = vp->vec_config = VIRTIO_MSI_NO_VECTOR;
     vp->bdf = PCI_BDF_NONE;
     const uint32_t want = (uint32_t)did - 0x1040u;      /* PCI 0x1040+id -> virtio device id */
     size_t len = ((size_t)w->count * w->stride + 4095u) & ~(size_t)4095u;
@@ -326,7 +435,14 @@ int virtio_pci_init(virtio_pci_t *vp, uint64_t want, uint64_t *got)
         c->device_status |= VIRTIO_STATUS_FAILED;
         return ENOTSUP;
     }
-    c->msix_config = 0xffff;    /* VIRTIO_MSI_NO_VECTOR */
+    /* Configuration changes get an MSI-X vector of their own when two are in use.
+       A device that cannot use the vector answers the read with NO_VECTOR (4.1.5.1.2). */
+    uint16_t cv = vp->vec_config;
+    c->msix_config = cv;
+    if (cv != VIRTIO_MSI_NO_VECTOR && c->msix_config != cv) {
+        log_info("the device did not take MSI-X vector %u for configuration changes", (unsigned)cv);
+        return ENOSPC;
+    }
     if (got) *got = drv;
     return EOK;
 }
@@ -391,7 +507,16 @@ int virtio_pci_setup_queue(virtio_pci_t *vp, uint16_t qidx, virtqueue_t *vq, uin
         MR(vp, VIRTIO_MMIO_QUEUE_READY) = 1;
         return EOK;
     }
-    c->queue_msix_vector = 0xffff;
+    /* Both virtqueues share one MSI-X vector: one request is in flight at a time,
+       so a second vector would never be busy. */
+    uint16_t qv = vp->vec_queue;
+    c->queue_msix_vector = qv;
+    if (qv != VIRTIO_MSI_NO_VECTOR && c->queue_msix_vector != qv) {
+        log_info("the device did not take MSI-X vector %u for queue %u", (unsigned)qv, (unsigned)qidx);
+        dma_free(&m);
+        memset(vq, 0, sizeof(*vq));
+        return ENOSPC;
+    }
     c->queue_desc_lo   = (uint32_t)m.pa;
     c->queue_desc_hi   = (uint32_t)(m.pa >> 32);
     c->queue_driver_lo = (uint32_t)(m.pa + desc_sz);
@@ -436,6 +561,10 @@ void virtio_pci_release(virtio_pci_t *vp)
         if (err == PCI_ERR_OK) err = pci_device_write_cmd(vp->hdl, (pci_cmd_t)(cmd & ~PCI_CMD_BUSMASTER), &now);
         if (err != PCI_ERR_OK) log_err("cannot turn off bus mastering: %s", pci_strerror(err));
         else log_info("bus mastering off (PCI command 0x%x)", (unsigned)now);
+        if (vp->msix_cap) {
+            virtio_pci_msix_off(vp);
+            free(vp->msix_cap);
+        }
         pci_device_detach(vp->hdl);
     }
     memset(vp, 0, sizeof(*vp));
@@ -462,6 +591,27 @@ int vq_submit(virtqueue_t *vq, const vq_seg_t *segs, unsigned nsegs)
         d->next  = (uint16_t)(i + 1 < nsegs ? i + 1 : 0);
     }
     vq->avail_ring[vq->avail_shadow % vq->size] = 0;   /* head descriptor */
+    vio_wmb();                                         /* descriptors before avail idx */
+    vq->avail_shadow++;
+    *vq->avail_idx = vq->avail_shadow;
+    return EOK;
+}
+
+/* the same for a chain in descriptors first..first+nsegs-1 (requests in flight together, -q) */
+int vq_submit_at(virtqueue_t *vq, uint16_t first, const vq_seg_t *segs, unsigned nsegs)
+{
+    if (nsegs == 0 || (unsigned)first + nsegs > vq->size) {
+        return EINVAL;
+    }
+    for (unsigned i = 0; i < nsegs; i++) {
+        struct vring_desc *d = &vq->desc[first + i];
+        d->addr  = segs[i].pa;
+        d->len   = segs[i].len;
+        d->flags = (uint16_t)((segs[i].device_writes ? VRING_DESC_F_WRITE : 0) |
+                              (i + 1 < nsegs ? VRING_DESC_F_NEXT : 0));
+        d->next  = (uint16_t)(i + 1 < nsegs ? first + i + 1 : 0);
+    }
+    vq->avail_ring[vq->avail_shadow % vq->size] = first;   /* head descriptor */
     vio_wmb();                                         /* descriptors before avail idx */
     vq->avail_shadow++;
     *vq->avail_idx = vq->avail_shadow;

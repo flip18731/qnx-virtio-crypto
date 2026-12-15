@@ -1,0 +1,67 @@
+
+=== 1. The driver is an ordinary QNX process: uid 100, one ability left ===
+$ pidin -p devc-vcrypto -f aNUbhp
+     pid name                      uid tid thread name          prio 
+33050648 devc-vcrypto              100   1 1                     10r 
+33050648 devc-vcrypto              100   2 vcrypto-irq           63f 
+33050648 devc-vcrypto              100   3 vcrypto-cfg           10f 
+33050648 devc-vcrypto              100   4 vcrypto-signal        10r 
+$ pidin -p devc-vcrypto -f k | grep -v -e '--L-' | grep '[a-z]'  # abilities not denied + locked
+              interrupt  RNL-
+$ ./vctest kat | grep PASS
+[PASS] F.2.1 CBC-AES128  encrypt ok, decrypt ok
+[PASS] F.2.5 CBC-AES256  encrypt ok, decrypt ok
+
+=== 2. Three doors to the same device: devctl, QNX qcrypto, /dev/crypto ===
+$ ./vctest cross 150 | tail -1                        # the driver's own API == OpenSSL
+cross-check: 0/450 requests failed
+$ ./vcdemo check | grep -c PASS                       # QNX qcrypto, routed by qcrypto.conf
+12
+$ ./vcdevcr all | tail -1                             # /dev/crypto, the cryptodev API
+vcdevcr all: 16 checks, 0 failed: PASS
+$ openssl enc -engine devcrypto -aes-256-cbc -in fw.bin -out fw.dev   # stock OpenSSL 3
+3 MiB encrypted in 769 device requests: identical to OpenSSL in software
+
+=== 3. Real time: the driver serves each client at that client's own priority ===
+$ on -p 10 ./vcdemo loop 200 &   on -p 30 ./vctest cross 400 &   on -p 50 ./vctest cross 400
+priority 50: cross-check: 0/1200 requests failed   priority 30: cross-check: 0/1200 requests failed
+$ ./vcadv prio | cut -c1-74
+[PASS] P1 client at priority 30: measured driver thread priority 30: reque
+[PASS] P2 client at priority 7: measured driver thread priority 7: request
+summary: 2 pass, 0 fail
+
+=== 4. Kill the driver under load: SIGSEGV, then SIGKILL ===
+$ ./vcdemo loop 360 &   ./vcdevcr loop 350 20 &        # a qcrypto and a /dev/crypto client
+$ slay -s SEGV devc-vcrypto
+$ slay -s KILL devc-vcrypto
+qcrypto client:     360 round trips, 0 failed
+/dev/crypto client: vcdevcr loop: 1 checks, 0 failed: PASS
+$ grep -e exited -e reclaimed sup.log | tail -4
+vcrypto-supervise: devc-vcrypto exited (status 139), restart #1
+devc-vcrypto: reclaimed 17 stale device session(s) of a previous instance
+vcrypto-supervise: devc-vcrypto exited (status 137), restart #2
+devc-vcrypto: reclaimed 3 stale device session(s) of a previous instance
+
+=== 5. A learned guard (uid 101) watches the clients and contains abuse ===
+$ on -p 50 ./vcguard run guard.model -k 2 -U 101:100 &     # runs as uid 101, not root
+$ ./vcdemo loop 400 &          # a normal client
+$ ./ab-hoard hoard 8 &         # four processes take every session they can get
+$ ./vctest kat | tail -1                  # a new client still gets in
+KAT: 0 failed
+the normal client: 400 round trips, 0 failed
+$ grep -A1 ANOMALY guard.log | head -2 | cut -c1-98     # the model explains its verdict
+vcguard: ANOMALY pid 33681439 (ab-hoard) score 7.6 x threshold  evidence 1.0
+         why: most unusual: destroys 0.0x usual, sessions-held 16 (usual 0.809), request-size 0 (u
+>>> now the guard itself is killed: after 5 s of silence the driver applies its fail-safe quota
+$ slay -s KILL vcguard
+$ ./vcabuse hoard 2 | head -2
+vcabuse hoard: pid 33820700 holds 2 session(s), then refused
+vcabuse hoard: pid 33820702 holds 2 session(s), then refused
+
+=== 6. The totals since the driver's last restart ===
+$ grep -e ^requests -e ^errors -e ^completions /dev/vcrypto | cut -d, -f1-3
+requests       : 8024
+errors         : 0
+completions    : 181 at once, 10721 woken by interrupt, 0 by the lost-interrupt watchdog
+>>> completions count device requests: the cipher requests plus opening and closing sessions
+>>> done. Everything above ran on QNX OS 8.0 while you watched.

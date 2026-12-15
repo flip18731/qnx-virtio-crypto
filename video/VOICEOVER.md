@@ -1,5 +1,8 @@
 # Voice-over script (English, 2:57)
 
+This is the text for the earlier film. The live cut (2:38) has its own, shorter text in
+[LIVE.md](LIVE.md).
+
 One block per chapter of `video/out/vcrypto-demo.mp4`. Times are the chapter start and length
 (from `node video/build.js still 0`). Word counts are sized for a calm pace of about 2.3 words
 per second, so every block fits its chapter with a short pause at the end.
@@ -34,7 +37,7 @@ recordings show.
 
 **0:19 Context (11 s, 24 words)**
 > Cars run several operating systems as virtual machines. virtio-crypto is the
-> standard way to share the host's crypto engine. QNX 8.0 had no public driver.
+> standard way to share the host's crypto engine. QNX SDP 8.0 has no driver.
 
 **0:30 Driver (13 s, 30 words)**
 > The driver is an ordinary user-space process. It finds the device through libpci and

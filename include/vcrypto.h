@@ -170,4 +170,54 @@ typedef struct {
  */
 #define DCMD_VCRYPTO_MODEL_MIN       __DIOTF(_DCMD_MISC, 0x46, uint32_t)
 
+/*
+ * One consistent snapshot for a viewer such as vctop: the driver, the device,
+ * how completions arrived, the monitor's state and the client table, taken
+ * between two requests. Reading it changes nothing. Unlike DCMD_VCRYPTO_CLIENTS
+ * it does not count as a monitor's poll, so a viewer can neither keep the
+ * fail-safe (-F) from engaging nor be taken for the monitor. Same access rule
+ * as the client table: root, or the uid given with -G.
+ */
+#define VCRYPTO_MONITOR_NONE     0u     /* no monitor has polled yet */
+#define VCRYPTO_MONITOR_POLLING  1u
+#define VCRYPTO_MONITOR_LOST     2u     /* it stopped polling; no fail-safe quota configured */
+#define VCRYPTO_MONITOR_FAILSAFE 3u     /* it stopped polling; the fail-safe quota is in force */
+
+typedef struct {
+    int32_t     driver_pid;
+    uint32_t    uptime_s;
+    uint32_t    bus;                /* VCRYPTO_BUS_* */
+    int32_t     irq;                /* the interrupt completions arrive on; -1: polled */
+    uint64_t    address;            /* as in vcrypto_identity_t */
+    uint32_t    msix_vectors;       /* 0: the legacy PCI line or the virtio-mmio interrupt */
+    uint32_t    device_status;      /* virtio-crypto status now (bit 0: ready) */
+    uint32_t    cipher_algo_l;      /* algorithms the device offers */
+    uint32_t    sessions_open;      /* device sessions, all clients */
+    uint32_t    monitor;            /* VCRYPTO_MONITOR_* */
+    uint32_t    failsafe_quota;     /* -F, 0 = off */
+    uint32_t    model_min;          /* oldest monitor model version accepted */
+    uint32_t    startup_passed;     /* the AES-CBC start-up checks (-K) ran and passed */
+    uint32_t    irq_prio;           /* priority of the interrupt thread */
+    uint32_t    timeout_ms;         /* a request the device does not answer for this long ends the driver */
+    uint64_t    requests;           /* completed data requests */
+    uint64_t    bytes;
+    uint64_t    errors;
+    uint64_t    interrupts;
+    uint64_t    at_once;            /* completions found: at the first look after the kick, */
+    uint64_t    by_irq;             /*   after the interrupt thread woke the requester, */
+    uint64_t    by_watchdog;        /*   after a sleep that timed out (lost interrupt, or polling), */
+    uint64_t    by_spin;            /*   by the optional spin (-s) */
+    uint64_t    config_changes;     /* configuration-change interrupts */
+    uint32_t    depth;              /* data requests the driver keeps in the device at most (-q) */
+    uint32_t    in_flight;          /*   now, */
+    uint32_t    in_flight_peak;     /*   the most at once so far */
+    uint32_t    reserved0;
+    uint64_t    overlapped;         /* requests submitted while others were in the device */
+    uint64_t    urgent;             /* the kept last slot went to a more urgent request */
+    char        irq_how[64];        /* e.g. "MSI-X, 2 vectors, interrupt service thread" */
+    vcrypto_clients_t clients;
+} vcrypto_watch_t;
+
+#define DCMD_VCRYPTO_WATCH           __DIOF(_DCMD_MISC, 0x48, vcrypto_watch_t)
+
 #endif

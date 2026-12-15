@@ -25,11 +25,14 @@ application keep going.
 * How a QNX driver finds and owns a PCI device with `libpci`
 * How to get DMA memory with `mmap(MAP_PHYS)` and `mem_offset64()`
 * How a split virtqueue works, and which memory barriers it needs
-* How to handle interrupts in an interrupt service thread with `InterruptAttachThread()` / `InterruptWait()`
+* How to handle interrupts in an interrupt service thread with `InterruptAttachThread()` / `InterruptWait()`,
+  with MSI-X vectors from the PCI server or with the interrupt line
 * How to publish a `/dev` node as a resource manager with per-client state
 * How priority inheritance through message passing looks in a driver
 * How to drop privileges with `procmgr_ability()`
 * How to make a driver restartable and test it by crashing it
+* How to watch a driver while it works, and how to put it behind QNX's `/dev/crypto` so that
+  stock OpenSSL uses it
 
 ### What you'll need
 * QNX Software Development Platform 8.0 with a free non-commercial licence. See
@@ -37,7 +40,7 @@ application keep going.
 * QEMU 7 or newer with the `virtio-crypto-pci` device (part of the standard QEMU build).
 * A host with a bash shell: Linux, or Windows with Git Bash.
 * An ssh key pair (`ssh-keygen -t ed25519`).
-* About 90 minutes.
+* About 100 minutes.
 
 ### How this codelab was tested
 
@@ -49,7 +52,11 @@ application keep going.
 | Toolchain | `qcc -Vgcc_ntox86_64` from the SDP, GNU make from the SDP |
 
 Every command in this codelab was run from scratch on that setup on 11 Dec 2026, and every
-"expected output" block is copied from that run. Process ids, times and counters will differ
+"expected output" block is copied from a run. The driver got MSI-X support on 14 Dec 2026.
+The build output, the status page and the log in "Start the driver", the MSI-X part of the
+interrupt step, and the steps "Watch the driver while it works" and "Put the device behind
+/dev/crypto" are from that day, from a second QNX 8.0.0 x86_64 image under the same QEMU
+settings; the other blocks are from 11 Dec. Process ids, times and counters will differ
 on your machine. The Linux commands are given for completeness; I did not run them.
 
 ---
@@ -210,32 +217,43 @@ qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vcfuzz tests/fuzz.c -lcrypto
 qcc -Vgcc_ntox86_64 ...  -o build/x86_64/vcota tools/vcota.c tools/vcota2.c -lqcrypto -lcrypto
 qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vcguard tools/vcguard.c -lm
 qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vcabuse tests/abuse.c
+qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vcbench tests/bench.c
+qcc -Vgcc_ntox86_64 ...  -o build/x86_64/vcsecoc tools/vcsecoc.c -lqcrypto -lcrypto -lsocket
+qcc -Vgcc_ntox86_64 ...  -shared -fPIC -o build/x86_64/devcrypto-vcrypto.so plugin/devcrypto_vcrypto.c
+qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vcdevcr tests/devcr.c -ldevcr-ioctl -lcrypto
+qcc -Vgcc_ntox86_64 ...  -Iinclude -o build/x86_64/vctop tools/vctop.c
 ```
 
 The flags are `-O2 -Wall -Wextra -Wshadow -Werror=implicit-function-declaration
 -fstack-protector-strong`, and the build has no warnings. `deploy` prints nothing when it
-works; it copies the ten programs, a `qcrypto.conf` and a small supervisor script to
-`/tmp/vc` on the target:
+works; it copies the fifteen programs and plugins, a `qcrypto.conf` and a small supervisor
+script to `/tmp/vc` on the target:
 
 ```
 # ls /tmp/vc
 devc-vcrypto
+devcrypto-vcrypto.so
 qcrypto-vcrypto.so
 qcrypto.conf
 vcabuse
 vcadv
+vcbench
 vccombo
 vcdemo
+vcdevcr
 vcfuzz
 vcguard
 vcota
 vcrypto-supervise.sh
+vcsecoc
 vctest
+vctop
 ```
 
-You will use six of them: `devc-vcrypto` (the driver), `vctest` (known-answer tests and a
-cross-check against OpenSSL), `vcdemo` (an ordinary qcrypto application), and `vcadv`,
-`vccombo` and `vcfuzz` (hostile clients). `/tmp` is in RAM on this image: after a reboot, deploy again.
+You will use nine of them: `devc-vcrypto` (the driver), `vctest` (known-answer tests and a
+cross-check against OpenSSL), `vcdemo` (an ordinary qcrypto application), `vcadv`,
+`vccombo` and `vcfuzz` (hostile clients), `vctop` (the live view), and
+`devcrypto-vcrypto.so` with its test `vcdevcr` (the device behind `/dev/crypto`). `/tmp` is in RAM on this image: after a reboot, deploy again.
 
 ---
 
@@ -249,7 +267,7 @@ On the target:
 # ./devc-vcrypto -U 100:100 -G 101
 # cat /dev/vcrypto
 devc-vcrypto: virtio-crypto driver for QNX OS 8.0
-pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
 device status  : ready
 services       : 0x7 (cipher)
 cipher algos   : aes-cbc 
@@ -258,11 +276,12 @@ sessions open  : 0
 requests       : 0
 bytes          : 0
 errors         : 0
-interrupts     : 253
-completions    : 3 at once, 253 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+interrupts     : 256
+completions    : 2 at once, 254 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
 clients        : 1 tracked, 0 limited by a monitor, 0 under a learned quota, 0 untracked opens
 monitor        : none, model version >= 0
-uptime         : 2 s
+uptime         : 1 s
+startup AES-CBC: disabled (0 requests, 0 bytes)
 ```
 
 The driver daemonizes. `-U 100:100` makes it drop from root to uid 100 after start-up, and
@@ -270,9 +289,10 @@ The driver daemonizes. `-U 100:100` makes it drop from root to uid 100 after sta
 prints all options (after an "illegal option -- h" line).
 
 The status page already tells you a lot:
-* the device found on PCI bus 0, device 5, and its interrupt line;
+* the device found on PCI bus 0, device 5, and how it interrupts: two MSI-X vectors here
+  (`-I intx` makes the driver use the interrupt line instead, as `irq 10 (interrupt service thread)`);
 * the algorithms the device offers: QEMU's builtin backend offers AES-CBC only;
-* how each completion was found. Even before you ran anything there are 253: at start-up
+* how each completion was found. Even before you ran anything there are 256: at start-up
   the driver cleans up device sessions a crashed predecessor might have left (you will see
   why later).
 
@@ -280,11 +300,11 @@ The driver also logs to `slog2`:
 
 ```
 # slog2info | grep -i vcrypto | tail -5
-Dec 11 16:05:31.386           devc_vcrypto.1126421              vcrypto      0  BAR4: phys 0xfe008000 size 0x4000
-Dec 11 16:05:31.387           devc_vcrypto.1126421              vcrypto      0  virtio-crypto at B0:D5:F0
-Dec 11 16:05:31.387           devc_vcrypto.1126421              vcrypto      0  status=1 dataqueues=1 services=0x7 cipher_algos=0x0:8 maxkey=64
-Dec 11 16:05:31.390           devc_vcrypto.1126421              vcrypto      0  attached to IRQ 10
-Dec 11 16:05:31.419           devc_vcrypto.1126421              vcrypto      0  ready: /dev/vcrypto (mode 660, uid 100, gid 100)
+Dec 14 16:40:18.034          devc_vcrypto.40656917              vcrypto      0  virtio-crypto at B0:D5:F0
+Dec 14 16:40:18.036          devc_vcrypto.40656917              vcrypto      0  MSI-X: 2 vectors, IRQ 260 for the virtqueues, IRQ 259 for configuration changes
+Dec 14 16:40:18.037          devc_vcrypto.40656917              vcrypto      0  status=1 dataqueues=1 services=0x7 cipher_algos=0x0:8 maxkey=64
+Dec 14 16:40:18.040          devc_vcrypto.40656917              vcrypto      0  attached to IRQ 260 (MSI-X, 2 vectors, interrupt service thread)
+Dec 14 16:40:18.130          devc_vcrypto.40656917              vcrypto      0  ready: /dev/vcrypto (mode 660, uid 100, gid 100)
 ```
 
 Check that the device works, with the NIST SP 800-38A test vectors and 75 random requests
@@ -414,8 +434,9 @@ smaller than the size, the buffer is not contiguous and the device would write p
 ### A split virtqueue
 
 A split virtqueue is three arrays shared with the device: descriptors, the *available* ring
-(driver to device) and the *used* ring (device to driver). This driver keeps one request in
-flight per queue, so a descriptor chain always starts at descriptor 0:
+(driver to device) and the *used* ring (device to driver). By default this driver keeps one
+request in flight per queue, so a descriptor chain always starts at descriptor 0 (with `-q`
+it keeps several, each in its own range of descriptors; see Next steps):
 
 ```c
 /* driver/virtio_pci.c, vq_submit() */
@@ -477,9 +498,16 @@ for (;;) {
     if (InterruptWait(0, NULL) == -1) { … }     /* the kernel has masked the interrupt */
     pthread_mutex_lock(&dev->lock);
     …
-    uint32_t isr = virtio_isr_ack(&dev->vp);    /* reading the ISR status clears the line */
-    InterruptUnmask(dev->vp.irq, dev->irq_id);
-    isr |= virtio_isr_ack(&dev->vp);            /* once more: see the box below */
+    uint32_t isr;
+    if (dev->vp.nvec) {                         /* MSI-X: a message, no line to lower */
+        InterruptUnmask(dev->vp.irq, dev->irq_id);
+        isr = 1u;
+    } else {                                    /* the interrupt line (INTx) */
+        isr = virtio_isr_ack(&dev->vp);         /* reading the ISR status clears the line */
+        InterruptUnmask(dev->vp.irq, dev->irq_id);
+        isr |= virtio_isr_ack(&dev->vp);        /* once more: see the box below */
+        …
+    }
     if (isr & 1u) {
         dev->irq_count++;
         pthread_cond_broadcast(&dev->cond);     /* wake the requester */
@@ -499,6 +527,63 @@ completions    : 15 at once, 703 woken by interrupt, 0 by the lost-interrupt wat
 ```
 
 "At once" means QEMU had already completed the request while the driver rang the doorbell.
+
+### Which interrupt: MSI-X or the line
+
+A PCI device can interrupt in two ways. The old one is a shared *line* (INTx): the driver
+reads the device's ISR status register to lower it. The newer one is MSI-X: the device sends
+a message, every purpose can have its own vector, and there is nothing to lower. On QNX the
+PCI server hands out the vectors through a capability module of `libpci`. The driver asks
+for two, one for configuration changes and one for the virtqueues:
+
+```c
+/* driver/virtio_pci.c, virtio_pci_msix_on(), shortened */
+unsigned want = have >= 2 ? 2 : 1;
+for (uint_t e = want; e < have; e++) (void)cap_msix_set_irq_entry(vp->hdl, cap, e, -1);
+pci_err_t r = pci_device_cfg_cap_enable(vp->hdl, pci_reqType_e_MANDATORY, cap);
+pci_irq_t irqs[2] = { -1, -1 };
+int_t n = 2;
+if (r == PCI_ERR_OK) r = pci_device_read_irq(vp->hdl, &n, irqs);    /* in table entry order */
+if (r != PCI_ERR_OK || n != (int_t)want) {
+    …                                           /* say why, and use the line */
+    virtio_pci_msix_off(vp);
+    return EIO;
+}
+```
+
+Then it writes the two table entry numbers into the virtio configuration and **reads them
+back**: a device that cannot route a vector answers `0xffff`
+(`VIRTIO_MSI_NO_VECTOR`). In that case the driver resets the device and starts again on the
+line. With two vectors the thread that wakes requesters is never woken for anything else; a
+second thread at priority 10 handles configuration changes.
+
+```
+# pidin -p devc-vcrypto -f aNbhp
+     pid name               tid thread name          prio
+40656917 devc-vcrypto         1 1                     10r
+40656917 devc-vcrypto         2 vcrypto-irq           63f
+40656917 devc-vcrypto         3 vcrypto-cfg           10f
+40656917 devc-vcrypto         4 vcrypto-signal        10r
+```
+
+You can try the other path without changing QEMU: `-I intx` makes the driver leave MSI-X alone.
+
+```
+# slay devc-vcrypto
+# ./devc-vcrypto -I intx -U 100:100 -G 101
+# grep ' irq ' /dev/vcrypto
+pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
+# ./vctest kat | tail -1
+KAT: 0 failed
+# slay devc-vcrypto
+# ./devc-vcrypto -U 100:100 -G 101
+# grep ' irq ' /dev/vcrypto
+pci            : B0:D5:F0 (1af4:1054) irq 260 (MSI-X, 2 vectors, interrupt service thread)
+```
+
+The repository tests the fallbacks with injected faults (no vectors, a refused vector,
+completions on the wrong vector): see
+[docs/MSIX.md](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/MSIX.md).
 
 > aside negative
 >
@@ -525,7 +610,8 @@ Three rules for this thread:
 > the preferred method, and attaching an event (`InterruptAttachEvent()`) the alternative; see
 > [Handling the interrupt: thread or event?](https://www.qnx.com/developers/docs/8.0/com.qnx.doc.neutrino.prog/topic/inthandler_Thread_or_Event.html).
 > The driver uses the thread and keeps the event only as a fallback.
-> `cat /dev/vcrypto` says which one is active on its `irq` line, for example `irq 10 (interrupt service thread)`.
+> `cat /dev/vcrypto` says which one is active on its `irq` line, for example
+> `irq 260 (MSI-X, 2 vectors, interrupt service thread)`.
 
 ---
 
@@ -790,13 +876,145 @@ summary: 5 pass, 0 fail (40000 messages in total, seed 1)
 
 ---
 
+## Watch the driver while it works
+Duration: 3:00
+
+**Goal:** see the interrupts, the clients and their priorities live.
+
+`cat /dev/vcrypto` is one snapshot. `vctop` is a live view of the same driver: four times a
+second it sends one read-only `devctl` (`DCMD_VCRYPTO_WATCH`) and shows what changed. Open a
+second ssh session to the target, in a terminal of at least 100 × 34 characters, and start it:
+
+```
+# cd /tmp/vc
+# ./vctop
+```
+
+In the first session, give the driver work at two priorities:
+
+```
+# on -p 30 ./vctest cross 200 > /dev/null &
+# on -p 10 ./vctest cross 200 > /dev/null &
+```
+
+`vctop -1` prints the same view once, as plain text. Taken while the two clients were working:
+
+```
+# ./vctop -1 | cut -c1-100
+ devc-vcrypto  virtio-crypto driver - QNX OS 8.0
+----------------------------------------------------------------------------------------------------
+ DEVICE   pci B0:D5:F0   READY   AES-CBC   sessions 4   timeout 5000 ms   start-up check off
+ IRQ      260 - MSI-X, 2 vectors, interrupt service thread - priority 63   config changes 0
+ WORK     624 req/s  20.2 MiB/s   total 4,451 requests, 70.2 MiB   errors 0
+ DONE BY  interrupt 10,312 (99.2 %)   at once 85   watchdog 0   spin 0   (how each device request wa
+ MONITOR  none attached   model version >= 0
+-- clients: 3 connected, 11 in the table -----------------------------------------------------------
+     PID  PROGRAM        PRIO      SESS   REQ/S   REQUESTS      DATA  REFUSED  STATE
+ 41140246 vctest         30>30     2/64     346        961  30.9 MiB        0  ok
+ 41140247 vctest         10>10     2/64     278        820  26.7 MiB        0  ok
+ 41164824 vctop          10>10     0/64       0          0       0 B        0  this viewer
+```
+
+Read it like this:
+* `PRIO` is "sent at > served at". The driver has one thread for requests. QNX message passing
+  raises or lowers it to the priority of the client it is working for, so `30>30` and `10>10`
+  are the same thread at two priorities. This is the priority inheritance you measured in the
+  resource manager step.
+* `DONE BY` is the counter from the interrupt step: `watchdog 0` means no interrupt was lost.
+* `SESS` is "sessions held / quota"; `REFUSED` counts requests the driver refused for that client.
+
+The driver answers `DCMD_VCRYPTO_WATCH` only for root and for the monitor uid (`-G`), because
+the table shows other processes, and a viewer never changes the driver's state. Leave `vctop`
+with `q`.
+
+> aside positive
+>
+> From the host, `scripts/live.sh` runs a two-minute scenario under this view: three ways into
+> the driver, priorities, two driver crashes and a guard. A recorded run and what every line
+> means are in [docs/LIVE.md](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/LIVE.md).
+
+---
+
+## Put the device behind /dev/crypto
+Duration: 5:00
+
+**Goal:** let programs that know nothing about this driver use the device, for example stock
+OpenSSL.
+
+QNX has its own `/dev/crypto` service, `devcrypto`, with the cryptodev API, and it loads
+backend plugins. The repository has one
+([plugin/devcrypto_vcrypto.c](https://github.com/flip18731/qnx-virtio-crypto/blob/main/plugin/devcrypto_vcrypto.c))
+that runs AES-CBC on the device through `/dev/vcrypto`, builds AES-CMAC from it, and leaves
+everything else to QNX's own software plugin.
+
+On the host, copy QNX's service, its software plugin, the ioctl library and the OpenSSL engine
+from your SDP to the target (they are not in the QEMU image):
+
+```bash
+scripts/dev.sh devcrypto
+```
+
+On the target, start the service with the plugin and run its tests:
+
+```
+# cd /tmp/vc
+# export LD_LIBRARY_PATH=/tmp/vc
+# ./devcrypto -o verbose $PWD/devcrypto-vcrypto.so
+# ./vcdevcr all | tail -3
+4 threads, 50 AES-256-CBC round trips each, one key per thread
+  200 round trips, every result == OpenSSL                   ok
+vcdevcr all: 16 checks, 0 failed: PASS
+```
+
+Now stock OpenSSL with QNX's `devcrypto` engine. Encrypt 3 MiB through `/dev/crypto`, once
+more in software, and compare:
+
+```
+# export OPENSSL_ENGINES=$PWD/engines
+# K=000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f; V=000102030405060708090a0b0c0d0e0f
+# dd if=/dev/urandom of=fw.bin bs=65536 count=48 2>/dev/null
+# grep ^requests /dev/vcrypto
+requests       : 1901
+# LD_PRELOAD=$PWD/libdevcr-ioctl.so.1 openssl enc -engine devcrypto -aes-256-cbc -K $K -iv $V -in fw.bin -out fw.dev
+Engine "devcrypto" set.
+# grep ^requests /dev/vcrypto
+requests       : 2670
+# openssl enc -aes-256-cbc -K $K -iv $V -in fw.bin -out fw.sw
+# cmp fw.dev fw.sw && echo identical
+identical
+# rm fw.bin fw.dev fw.sw
+```
+
+The driver counted 769 requests for OpenSSL: 768 pieces of 4 KiB and one block of padding.
+`./vctop -1` shows who sent them:
+
+```
+     PID  PROGRAM        PRIO      SESS   REQ/S   REQUESTS      DATA  REFUSED  STATE
+ 40902678 devcrypto      10>10    16/64       0      2,520  7.25 MiB        0  ok
+```
+
+One process, `devcrypto`, holds 16 device sessions: the plugin keeps a small pool and maps any
+number of `/dev/crypto` sessions onto it.
+
+> aside negative
+>
+> For the driver, everybody behind `/dev/crypto` is one client: its quotas see `devcrypto`,
+> not the programs that use it, and `devcrypto` runs as root. This and the other limits are in
+> [docs/DEVCRYPTO.md](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/DEVCRYPTO.md).
+
+**Checkpoint:** `vcdevcr all: 16 checks, 0 failed: PASS`, and `identical`.
+
+---
+
 ## Clean up
 Duration: 1:00
 
-Stop the supervisor; it stops the driver with it (an orderly shutdown that destroys all
-device sessions, resets the device and turns off bus mastering):
+Stop the `/dev/crypto` service if you started it, then the supervisor; it stops the driver
+with it (an orderly shutdown that destroys all device sessions, resets the device and turns
+off bus mastering):
 
 ```
+# slay devcrypto
 # kill $(cat /tmp/vc/supervise.pid)
 ```
 
@@ -829,6 +1047,7 @@ Problems you may hit when you write your own driver:
 | The device never completes; the requester times out | missing barrier before the doorbell, or bus mastering off | `vio_mb()` before the kick; check `PCI_CMD_BUSMASTER` |
 | Works on x86, corrupt data on Arm | cached DMA memory or missing outer-shareable barriers | `PROT_NOCACHE` on non-x86, `dmb oshst`/`dmb oshld` |
 | Interrupts stop under load; only the watchdog finds completions | a completion between the ISR read and the unmask left the line high | read the ISR status again after `InterruptUnmask()` |
+| `MSI-X capability module not loaded (… PCI_ERR_NO_MODULE …): the INTx line is used` in `slog2info` | `libpci` did not find `pci_cap-0x11.so`; the driver was started without `PCI_CAP_MODULE_DIR` | not an error, the line works. The driver looks in `/lib/dll/pci`, `/proc/boot`, `/system/lib/dll/pci` and `/usr/lib/dll/pci`; if your image keeps the module elsewhere, set `PCI_CAP_MODULE_DIR` to that directory |
 | `devctl` payload is garbage for some clients | combine messages | reject `ctp->offset != 0` |
 
 ---
@@ -842,6 +1061,13 @@ Duration: 1:00
 * Run it on AArch64: the same source drives the device over virtio-mmio on QEMU's `virt`
   machine (`make ARCH=aarch64le`, `devc-vcrypto -M qemu-virt`). Only the transport changes;
   see [docs/AARCH64.md](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/AARCH64.md).
+* See what happens when MSI-X fails: the fault matrix in
+  [docs/MSIX.md](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/MSIX.md),
+  which also says how to run it.
+* Keep several requests in the device at once: `devc-vcrypto -q 4` gives each request its
+  own slot, leaves the client reply-blocked while the device works and collects the result
+  at the waiting client's priority. What it gains and what it costs an urgent client is in
+  [docs/INFLIGHT.md](https://github.com/flip18731/qnx-virtio-crypto/blob/main/docs/INFLIGHT.md).
 * Start the driver with SLM instead of the supervisor script:
   [config/slm-vcrypto.xml](https://github.com/flip18731/qnx-virtio-crypto/blob/main/config/slm-vcrypto.xml).
 * Point `vcadv` and `vcfuzz` at your own driver: the checks are generic for a devctl-based

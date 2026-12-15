@@ -1,5 +1,6 @@
 /* bench - timing of devc-vcrypto itself (this project's driver, not of QNX)
  *   vcbench size  [N]          latency of one encrypt request through /dev/vcrypto, per size
+ *   vcbench rate  [S] [K] [B]  throughput: K clients send B-byte requests for S seconds
  *   vcbench load  [N] [K]      a priority-30 client alone, then with K priority-10 clients
  *                              sending 64 KiB requests without pause; also counts how many
  *                              background requests get in between (see below)
@@ -16,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <devctl.h>
 #include <sys/neutrino.h>
@@ -102,7 +104,7 @@ static int cmd_load(int n, int k)
     setprio(30);
     uint64_t sid; int fd = open_session(&sid), fails = 0;
     printf("# a client at priority 30 sends 64-byte requests; background clients at priority 10\n");
-    printf("# send 64 KiB requests without pause. The device takes one request at a time.\n");
+    printf("# send 64 KiB requests without pause. The driver keeps at most -q requests in the device.\n");
     fails += run(fd, sid, 64, n, "priority 30, alone");
     pid_t kids[16]; if (k > 16) k = 16;
     for (int i = 0; i < k; i++) {
@@ -143,12 +145,60 @@ static int cmd_load(int n, int k)
     return fails ? 1 : 0;
 }
 
+/* throughput: k client processes, each with its own session, send len-byte
+   requests without pause for secs seconds. Run it once with the driver at
+   -q 1 and once at -q N: the difference is what requests in flight together buy. */
+static int cmd_rate(int secs, int k, uint32_t len)
+{
+    if (k < 1) k = 1;
+    if (k > 16) k = 16;
+    if (len < 16 || len > 65536 || len % 16) len = 65536;
+    int pfd[2];
+    if (pipe(pfd)) return 2;
+    pid_t kids[16];
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    for (int i = 0; i < k; i++) {
+        kids[i] = fork();
+        if (kids[i] == 0) {
+            setprio(10);
+            uint64_t sid; int fd = open_session(&sid);
+            static uint8_t in[65536], out[65536];
+            struct timespec now, end = t0;
+            end.tv_sec += secs;
+            unsigned long n = 0, fails = 0;
+            do {
+                if (vc_encrypt(fd, sid, in, out, len) == EOK) n++; else fails++;
+                clock_gettime(CLOCK_MONOTONIC, &now);
+            } while (now.tv_sec < end.tv_sec || (now.tv_sec == end.tv_sec && now.tv_nsec < end.tv_nsec));
+            unsigned long r[2] = { n, fails };
+            (void)!write(pfd[1], r, sizeof(r));
+            _exit(0);
+        }
+    }
+    unsigned long total = 0, fails = 0;
+    for (int i = 0; i < k; i++) {
+        unsigned long r[2] = { 0, 1 };
+        if (read(pfd[0], r, sizeof(r)) != (ssize_t)sizeof(r)) fails++;
+        total += r[0]; fails += r[1];
+        waitpid(kids[i], NULL, 0);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    double s = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
+    printf("rate: %d client(s) x %u-byte requests for %.1f s: %lu requests, %.0f requests/s, %.1f MB/s, failed %lu\n",
+           k, (unsigned)len, s, total, (double)total / s, (double)total * len / s / 1e6, fails);
+    return fails ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 2 && !strcmp(argv[1], "size"))
         return cmd_size(argc > 2 ? atoi(argv[2]) : 2000);
     if (argc >= 2 && !strcmp(argv[1], "load"))
         return cmd_load(argc > 2 ? atoi(argv[2]) : 2000, argc > 3 ? atoi(argv[3]) : 4);
-    fprintf(stderr, "usage: vcbench size [N] | vcbench load [N] [K]\n");
+    if (argc >= 2 && !strcmp(argv[1], "rate"))
+        return cmd_rate(argc > 2 ? atoi(argv[2]) : 5, argc > 3 ? atoi(argv[3]) : 4,
+                        argc > 4 ? (uint32_t)atoi(argv[4]) : 65536);
+    fprintf(stderr, "usage: vcbench size [N] | vcbench load [N] [K] | vcbench rate [SECONDS] [K] [BYTES]\n");
     return 2;
 }

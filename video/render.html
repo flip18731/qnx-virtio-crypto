@@ -242,7 +242,7 @@ function build() {
     const bw = 262, gap = 62, total = boxes.length * bw + (boxes.length - 1) * gap, bx = (W - total) / 2, by = 470, bh = 116;
     text('THE GAP', 142, 190, `600 18px ${SANS}`, C.blue, 'left', ease(t / .5), 3); block(120, 177, 12, C.blue, ease(t / .5));
     text('Cars now run several operating systems as virtual machines on one chip.', 120, 262, `500 40px ${SANS}`, C.ink, 'left', ease((t - .2) / .6));
-    text('virtio-crypto is the standard way to give a VM crypto hardware. I found no public driver for it on QNX OS 8.0.', 120, 316, `400 31px ${SANS}`, C.soft, 'left', ease((t - 1.6) / .6));
+    text('virtio-crypto is the standard way to give a VM crypto hardware. The QNX SDP 8.0 has no driver for it.', 120, 316, `400 31px ${SANS}`, C.soft, 'left', ease((t - 1.6) / .6));
     const zA = ease((t - 3) / .6);
     g.save(); g.globalAlpha = zA; g.setLineDash([4, 6]); g.strokeStyle = C.line; g.lineWidth = 1.5;
     const ux = bx - 24, uw = 4 * bw + 3 * gap + 48; rrect(ux, by - 64, uw, bh + 128, 16); g.stroke(); g.setLineDash([]); g.restore();
@@ -329,7 +329,7 @@ function build() {
   chap('06', 'Hostile clients, fuzzed', 'scene6', 'scripts/demo.sh 6', [
     [.6, 'Every client is untrusted: malformed messages, session abuse, combine messages, concurrency. Quotas per fd and per process.'],
     [/^\[(PASS|FAIL)\] F1/, 'A fuzzer sends 100 000 random messages and checks five invariants: no hang, correct results, no restart, no leak, still serving. A separate run sent 1 000 000.'],
-    [/^sessions open/, 'All 47 failure modes are documented with the test or review that covers them: docs/SAFETY.md.']],
+    [/^sessions open/, 'All 57 failure modes are documented with the test or review that covers them: docs/SAFETY.md.']],
     { label: 'Robustness', fs: 18, step: .24, pauses: [[/^\[PASS\] S7 /, .6], [/combine message with 16/, 1.2], [/^\[PASS\] C2/, 1.0], [/^\[(PASS|FAIL)\] F1/, 2.0], [/^sessions open/, 1.6]], hold: 2.5,
       callouts: [{ re: /S7c sessions_open/, label: 'no session leak' }, { re: /4000 parts rejected/, label: 'driver alive', color: C.pass }, { re: /^summary: 5 pass/, label: '100 000 fuzzed messages', color: C.pass }] });
 

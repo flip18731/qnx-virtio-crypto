@@ -15,7 +15,7 @@
 
   The driver is started as root because attaching the PCI device and mapping
   DMA memory need it; it then drops to uid/gid 100 itself (-U) and keeps only
-  the io and interrupt abilities. -d keeps it in the foreground so that SLM
+  the interrupt ability. -d keeps it in the foreground so that SLM
   monitors the driver process itself rather than a parent that exits.
   Paths assume a system installation; for the demo in /tmp/vc see
   scripts/demo.sh scene 8 (it rewrites them).

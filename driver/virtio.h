@@ -12,6 +12,8 @@
 #include <stddef.h>
 #include <pci/pci.h>
 
+#define VIRTIO_MSI_NO_VECTOR        0xffffu     /* 4.1.5.1.2: no MSI-X vector for this event source */
+
 /* 4.1.4 virtio structure PCI capabilities */
 #define VIRTIO_PCI_CAP_COMMON_CFG   1
 #define VIRTIO_PCI_CAP_NOTIFY_CFG   2
@@ -120,6 +122,13 @@ typedef struct {
     uint32_t                        notify_mult;
     uint32_t                        notify_len;     /* length of the notify region */
     int                             irq;            /* -1 if none */
+    /* MSI-X (PCI only). nvec == 0: the legacy INTx line, or virtio-mmio */
+    pci_cap_t                       msix_cap;       /* the capability, NULL if not usable */
+    unsigned                        nvec;           /* MSI-X vectors in use: 0, 1 or 2 */
+    uint16_t                        vec_queue;      /* table entry of the virtqueues, or VIRTIO_MSI_NO_VECTOR */
+    uint16_t                        vec_config;     /* table entry of configuration changes, or VIRTIO_MSI_NO_VECTOR */
+    int                             irq_cfg;        /* IRQ of the configuration vector, -1 if none */
+    int                             irq_intx;       /* the legacy line, kept for the fallback */
     void                            *bar_va[6];
     uint64_t                        bar_size[6];
     /* virtio-mmio transport (4.2): set instead of the PCI fields above */
@@ -175,6 +184,14 @@ void virtio_pci_driver_ok(virtio_pci_t *vp);
 int  virtio_pci_reset(virtio_pci_t *vp);
 void virtio_pci_release(virtio_pci_t *vp);
 
+/* PCI: move from the legacy INTx line to MSI-X. Call after virtio_pci_find()
+   and before virtio_pci_init(); on failure the INTx line stays in use.
+   virtio_pci_init() and virtio_pci_setup_queue() return ENOSPC if the device
+   does not take a vector: call virtio_pci_msix_off() and start again. */
+int  virtio_pci_msix_on(virtio_pci_t *vp);
+void virtio_pci_msix_off(virtio_pci_t *vp);
+int  virtio_pci_msix_unmask(virtio_pci_t *vp);     /* once the interrupt threads are attached */
+
 /* virtio-mmio discovery: the idx-th transport in the window whose device id
    matches (did is the PCI-style 0x1040+id, as for virtio_pci_find). After it
    succeeds every virtio_pci_* call above works on the mmio device. */
@@ -193,7 +210,10 @@ typedef struct {
     int      device_writes;
 } vq_seg_t;
 
-int  vq_submit(virtqueue_t *vq, const vq_seg_t *segs, unsigned nsegs);
+int  vq_submit(virtqueue_t *vq, const vq_seg_t *segs, unsigned nsegs);     /* descriptors 0.. */
+/* the chain in descriptors first..first+nsegs-1, head = first: several chains can be
+   in the ring at once as long as each owns its own range of descriptors */
+int  vq_submit_at(virtqueue_t *vq, uint16_t first, const vq_seg_t *segs, unsigned nsegs);
 int  vq_poll_used(virtqueue_t *vq, uint32_t *id, uint32_t *len);
 void vq_kick(virtqueue_t *vq);
 

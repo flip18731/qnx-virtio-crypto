@@ -48,7 +48,7 @@ Two kinds of refusal are deliberately **not** features:
   hoarders is a victim, not a suspect (see "Bugs the live tests found").
 - `throttled`: consequences of a limit vcguard itself set. This covers requests refused by
   the rate limit or a lowered session quota, and uses of a session id vcguard revoked
-  (the driver remembers the last 16 revoked ids per client; probing any *other* unknown
+  (the driver remembers the last 64 revoked ids per client; probing any *other* unknown
   id still counts as rejected). Otherwise the guard's own action would count as new
   evidence and push a client to the next level.
 

@@ -1,0 +1,36 @@
+
+[1;36m=== 11. The third door: QNX /dev/crypto (cryptodev) and stock OpenSSL on the same device ===[0m
+known answers through /dev/crypto
+  AES-128-CBC  SP 800-38A F.2.1/F.2.2                        ok
+  AES-192-CBC  SP 800-38A F.2.3/F.2.4                        ok
+  AES-256-CBC  SP 800-38A F.2.5/F.2.6                        ok
+  AES-128-ECB  SP 800-38A F.1.1/F.1.2                        skipped: not offered by this device
+  AES-256-ECB  SP 800-38A F.1.5/F.1.6                        skipped: not offered by this device
+  AES-CMAC     RFC 4493, 0-byte message                      ok
+  AES-CMAC     RFC 4493, 16-byte message                     ok
+  AES-CMAC     RFC 4493, 40-byte message                     ok
+  AES-CMAC     RFC 4493, 64-byte message                     ok
+  the device did the AES: driver counted +16, expected 16    ok
+  SHA-256      FIPS 180-4 "abc" (stock plugin)               ok
+  HMAC-SHA-256 RFC 4231 case 2 (stock plugin)                ok
+  those two stayed in software (driver counter did not move) ok
+random requests against OpenSSL, 200 per algorithm
+  AES-CBC  200 x encrypt == OpenSSL, decrypt == input (some > 64 KiB) ok
+  AES-ECB                                                    skipped: not offered by this device
+  AES-XTS                                                    skipped: not offered by this device
+  AES-CMAC 200 x tag == OpenSSL CMAC (0 B .. 80 KiB)         ok
+  device requests for these: +1037
+100 /dev/crypto sessions with 100 keys, open at once
+  100 sessions opened (the driver gives one process 64)      ok
+  each used 3 times in turn, every result == OpenSSL         ok
+4 threads, 50 AES-256-CBC round trips each, one key per thread
+  200 round trips, every result == OpenSSL                   ok
+vcdevcr all: 16 checks, 0 failed: PASS
+>>> a driver crash in the middle of a /dev/crypto client: the plugin reconnects and repeats
+  150 of 150 round trips correct                             ok
+vcdevcr loop: 1 checks, 0 failed: PASS
+>>> stock OpenSSL 3 with QNX devcrypto engine: 3 MiB through the device, compared with software
+Engine "devcrypto" set.
+device requests: 769; output identical to OpenSSL in software
+     pid name                      uid 
+25776150 devcrypto                   0 

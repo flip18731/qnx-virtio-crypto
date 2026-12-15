@@ -96,5 +96,10 @@ The installer's default stays `dual`, which the [100-restart experiment](RESILIE
   [HANG.md](HANG.md); faults during session creation are not covered.
 - In `dual`, if the remaining device also fails while repairing the same chunk, the update is
   refused rather than retried. Safe, but not tested here.
+- The three two-device strategies need both devices to pass the start-up check. If one is
+  missing when the update starts, they refuse (`REFUSE need two distinct startup-checked
+  devices` in [`tools/vcota2.c`](../tools/vcota2.c)) and the old image stays; they do not fall
+  back to one device. `single` works on A alone. Starting on one checked device and adding the
+  second later is not built.
 - Verified execution exists only in this installer. Ordinary qcrypto applications use the
   plugin's reconnect and retry, which cannot detect a wrong answer from the device.

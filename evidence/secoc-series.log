@@ -1,0 +1,372 @@
+
+=== secoc series: setup ===
+host clock 2026-12-15 10:35:39 UTC
+QEMU emulator version 11.1.0 (v11.1.0)
+QNX qnxdev 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+pci            : B0:D6:F0 (1af4:1054) irq 263 (MSI-X, 2 vectors, interrupt service thread)
+	inet 10.77.0.1 netmask 0xffffff00 broadcast 10.77.0.255
+QNX qnxdev 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+pci            : B0:D6:F0 (1af4:1054) irq 263 (MSI-X, 2 vectors, interrupt service thread)
+	inet 10.77.0.2 netmask 0xffffff00 broadcast 10.77.0.255
+the same key on both ECUs (checksums compared, key not shown)
+the attacker runs as uid 200 and cannot read ecu.key
+pci            : B0:D6:F0 (1af4:1054) irq 263 (MSI-X, 2 vectors, interrupt service thread)
+pci            : B0:D6:F0 (1af4:1054) irq 263 (MSI-X, 2 vectors, interrupt service thread)
+
+=== secoc: 1. the device's CMAC on both ECUs ===
+ECU A:
+AES-CMAC composed from AES-CBC on vcrypto (tag hw)
+  RFC 4493 subkey K1   fbeed618357133667c85e08f7236a8de  ok
+  RFC 4493 example 1   len  0  bb1d6929e95937287fa37d129b756746  ok
+  RFC 4493 example 2   len 16  070a16b46b4d4144f79bdd9dd04a287c  ok
+  RFC 4493 example 3   len 40  dfa66747de9ae63030ca32611497c827  ok
+  RFC 4493 example 4   len 64  51f0bebf7e3b9d92fc49741779363cfe  ok
+  random keys, 0..64-byte messages: 10000/10000 device CMAC == OpenSSL CMAC (0 errors)
+selftest PASS
+ECU B:
+AES-CMAC composed from AES-CBC on vcrypto (tag hw)
+  RFC 4493 subkey K1   fbeed618357133667c85e08f7236a8de  ok
+  RFC 4493 example 1   len  0  bb1d6929e95937287fa37d129b756746  ok
+  RFC 4493 example 2   len 16  070a16b46b4d4144f79bdd9dd04a287c  ok
+  RFC 4493 example 3   len 40  dfa66747de9ae63030ca32611497c827  ok
+  RFC 4493 example 4   len 64  51f0bebf7e3b9d92fc49741779363cfe  ok
+  random keys, 0..64-byte messages: 10000/10000 device CMAC == OpenSSL CMAC (0 errors)
+selftest PASS
+
+=== secoc: 2. period 20000 us ===
+plan: 2000 frames, one every 20000 us; 0 attack frames, one every 10 ms; receiver at priority 10; load 0 s; faults 0
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 2000 frames, one every 20000 us
+send rate      : 2000 frames in 41.20 s = 49 frames/s (schedule 50 frames/s), 146 late
+MAC time (send): n=2000  min 351  median 827  p99 12364  p99.9 31354  max 34572 us
+sender: 2000 frames sent, 0 not sent
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+---- receiver ----
+frames received : 2000
+accepted 2000, rejected 0 (bad MAC 0, replay 0, malformed 0, unknown id 0), dropped 0
+receive window : 41.11 s from the first frame to the last, 49 frames/s
+verify time    : n=2000  min 243  median 759  p99 11273  p99.9 24183  max 77753 us
+verify > 100 ms: 0 frame(s)
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 2000, received: 2000
+genuine frames accepted       : 2000 / 2000
+attack frames rejected        : 0 / 0
+genuine frames lost on the bus: 0
+attack frames sent            : 0 (the attacker's own record), received: 0
+  forge      :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  replay     :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  unknown id :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+bit positions flipped         : 0 / 192 sent, 0 / 192 received and rejected
+wrong verdicts                : 0
+
+=== secoc: 2. period 10000 us ===
+plan: 2000 frames, one every 10000 us; 0 attack frames, one every 10 ms; receiver at priority 10; load 0 s; faults 0
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 2000 frames, one every 10000 us
+send rate      : 2000 frames in 23.54 s = 85 frames/s (schedule 100 frames/s), 683 late
+MAC time (send): n=2000  min 331  median 1004  p99 8104  p99.9 30435  max 81219 us
+sender: 2000 frames sent, 0 not sent
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+---- receiver ----
+frames received : 2000
+accepted 2000, rejected 0 (bad MAC 0, replay 0, malformed 0, unknown id 0), dropped 0
+receive window : 23.49 s from the first frame to the last, 85 frames/s
+verify time    : n=2000  min 240  median 970  p99 8115  p99.9 50745  max 52885 us
+verify > 100 ms: 0 frame(s)
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 2000, received: 2000
+genuine frames accepted       : 2000 / 2000
+attack frames rejected        : 0 / 0
+genuine frames lost on the bus: 0
+attack frames sent            : 0 (the attacker's own record), received: 0
+  forge      :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  replay     :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  unknown id :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+bit positions flipped         : 0 / 192 sent, 0 / 192 received and rejected
+wrong verdicts                : 0
+
+=== secoc: 2. period 5000 us ===
+plan: 2000 frames, one every 5000 us; 0 attack frames, one every 10 ms; receiver at priority 10; load 0 s; faults 0
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 2000 frames, one every 5000 us
+send rate      : 2000 frames in 15.54 s = 129 frames/s (schedule 200 frames/s), 937 late
+MAC time (send): n=2000  min 250  median 782  p99 6227  p99.9 12366  max 17164 us
+sender: 2000 frames sent, 0 not sent
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+---- receiver ----
+frames received : 2000
+accepted 2000, rejected 0 (bad MAC 0, replay 0, malformed 0, unknown id 0), dropped 0
+receive window : 15.48 s from the first frame to the last, 129 frames/s
+verify time    : n=2000  min 199  median 755  p99 5245  p99.9 9034  max 11432 us
+verify > 100 ms: 0 frame(s)
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 2000, received: 2000
+genuine frames accepted       : 2000 / 2000
+attack frames rejected        : 0 / 0
+genuine frames lost on the bus: 0
+attack frames sent            : 0 (the attacker's own record), received: 0
+  forge      :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  replay     :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  unknown id :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+bit positions flipped         : 0 / 192 sent, 0 / 192 received and rejected
+wrong verdicts                : 0
+
+=== secoc: 2. period 2000 us ===
+plan: 2000 frames, one every 2000 us; 0 attack frames, one every 10 ms; receiver at priority 10; load 0 s; faults 0
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 2000 frames, one every 2000 us
+send rate      : 2000 frames in 7.59 s = 264 frames/s (schedule 500 frames/s), 1673 late
+MAC time (send): n=2000  min 324  median 910  p99 3291  p99.9 9508  max 13351 us
+sender: 2000 frames sent, 0 not sent
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+---- receiver ----
+frames received : 2000
+accepted 2000, rejected 0 (bad MAC 0, replay 0, malformed 0, unknown id 0), dropped 0
+receive window : 7.57 s from the first frame to the last, 264 frames/s
+verify time    : n=2000  min 320  median 880  p99 3560  p99.9 7382  max 9385 us
+verify > 100 ms: 0 frame(s)
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 2000, received: 2000
+genuine frames accepted       : 2000 / 2000
+attack frames rejected        : 0 / 0
+genuine frames lost on the bus: 0
+attack frames sent            : 0 (the attacker's own record), received: 0
+  forge      :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  replay     :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  unknown id :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+bit positions flipped         : 0 / 192 sent, 0 / 192 received and rejected
+wrong verdicts                : 0
+
+=== secoc: 2. period 1000 us ===
+plan: 2000 frames, one every 1000 us; 0 attack frames, one every 10 ms; receiver at priority 10; load 0 s; faults 0
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 2000 frames, one every 1000 us
+send rate      : 2000 frames in 5.10 s = 392 frames/s (schedule 1000 frames/s), 1953 late
+MAC time (send): n=2000  min 163  median 587  p99 7101  p99.9 34897  max 47207 us
+sender: 2000 frames sent, 0 not sent
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+---- receiver ----
+frames received : 2000
+accepted 2000, rejected 0 (bad MAC 0, replay 0, malformed 0, unknown id 0), dropped 0
+receive window : 5.07 s from the first frame to the last, 394 frames/s
+verify time    : n=2000  min 178  median 617  p99 7842  p99.9 17030  max 44203 us
+verify > 100 ms: 0 frame(s)
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 2000, received: 2000
+genuine frames accepted       : 2000 / 2000
+attack frames rejected        : 0 / 0
+genuine frames lost on the bus: 0
+attack frames sent            : 0 (the attacker's own record), received: 0
+  forge      :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  replay     :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  unknown id :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+bit positions flipped         : 0 / 192 sent, 0 / 192 received and rejected
+wrong verdicts                : 0
+
+=== secoc: 2. period 500 us ===
+plan: 2000 frames, one every 500 us; 0 attack frames, one every 10 ms; receiver at priority 10; load 0 s; faults 0
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 2000 frames, one every 500 us
+send rate      : 2000 frames in 2.77 s = 722 frames/s (schedule 2000 frames/s), 1999 late
+MAC time (send): n=2000  min 144  median 490  p99 1241  p99.9 3270  max 8361 us
+sender: 2000 frames sent, 0 not sent
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+---- receiver ----
+frames received : 2000
+accepted 2000, rejected 0 (bad MAC 0, replay 0, malformed 0, unknown id 0), dropped 0
+receive window : 2.76 s from the first frame to the last, 724 frames/s
+verify time    : n=2000  min 149  median 513  p99 1847  p99.9 3721  max 5520 us
+verify > 100 ms: 0 frame(s)
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 2000, received: 2000
+genuine frames accepted       : 2000 / 2000
+attack frames rejected        : 0 / 0
+genuine frames lost on the bus: 0
+attack frames sent            : 0 (the attacker's own record), received: 0
+  forge      :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  replay     :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  unknown id :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+bit positions flipped         : 0 / 192 sent, 0 / 192 received and rejected
+wrong verdicts                : 0
+
+=== secoc: 3. attack campaign ===
+plan: 4000 frames, one every 5000 us; 2000 attack frames, one every 10 ms; receiver at priority 10; load 0 s; faults 0
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 4000 frames, one every 5000 us
+send rate      : 4000 frames in 32.88 s = 122 frames/s (schedule 200 frames/s), 1986 late
+MAC time (send): n=4000  min 308  median 1143  p99 7548  p99.9 20771  max 118321 us
+sender: 4000 frames sent, 0 not sent
+attacker: 2000 frames, one every 10 ms, reading the bus from bus.tap
+attacker: sent forge 200, wrongkey 200, bitflip 800 (192 bit positions), replay 400, malformed 200, unknown id 200
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+---- receiver ----
+frames received : 6000
+accepted 4000, rejected 2000 (bad MAC 844, replay 400, malformed 476, unknown id 280), dropped 0
+receive window : 39.70 s from the first frame to the last, 151 frames/s
+verify time    : n=5244  min 188  median 988  p99 5530  p99.9 28963  max 79648 us
+verify > 100 ms: 0 frame(s)
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 4000, received: 4000
+genuine frames accepted       : 4000 / 4000
+attack frames rejected        : 2000 / 2000
+genuine frames lost on the bus: 0
+attack frames sent            : 2000 (the attacker's own record), received: 2000
+  forge      :   200 sent,   200 received:   200 rejected (bad MAC 200, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :   200 sent,   200 received:   200 rejected (bad MAC 200, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :   800 sent,   800 received:   800 rejected (bad MAC 444, replay 0, malformed 276, unknown id 80), 0 dropped, 0 accepted
+  replay     :   400 sent,   400 received:   400 rejected (bad MAC 0, replay 400, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :   200 sent,   200 received:   200 rejected (bad MAC 0, replay 0, malformed 200, unknown id 0), 0 dropped, 0 accepted
+  unknown id :   200 sent,   200 received:   200 rejected (bad MAC 0, replay 0, malformed 0, unknown id 200), 0 dropped, 0 accepted
+bit positions flipped         : 192 / 192 sent, 192 / 192 received and rejected
+wrong verdicts                : 0
+pci            : B0:D6:F0 (1af4:1054) irq 263 (MSI-X, 2 vectors, interrupt service thread)
+pci            : B0:D6:F0 (1af4:1054) irq 263 (MSI-X, 2 vectors, interrupt service thread)
+
+=== secoc: 4. faults with traffic and attacks ===
+plan: 5000 frames, one every 10000 us; 500 attack frames, one every 100 ms; receiver at priority 10; load 0 s; faults 1
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 5000 frames, one every 10000 us
+send rate      : 5000 frames in 61.32 s = 82 frames/s (schedule 100 frames/s), 1741 late
+MAC time (send): n=5000  min 283  median 957  p99 10327  p99.9 41661  max 863701 us
+sender: 5000 frames sent, 0 not sent
+attacker: 500 frames, one every 100 ms, reading the bus from bus.tap
+attacker: sent forge 50, wrongkey 50, bitflip 200 (192 bit positions), replay 100, malformed 50, unknown id 50
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+RX     +2.994 s  0x102 brake   0 %     fv=128    ACCEPT after 859 ms (the driver was restarting)
+RX     +9.651 s  0x101 speed   5 km/h  fv=366    ACCEPT after 732 ms (the driver was restarting)
+RX    +16.298 s  0x101 speed  85 km/h  fv=608    ACCEPT after 913 ms (the driver was restarting)
+RX    +22.913 s  0x102 brake   0 %     fv=884    ACCEPT after 799 ms (the driver was restarting)
+RX    +29.539 s  0x101 speed  95 km/h  fv=1164   ACCEPT after 635 ms (the driver was restarting)
+RX    +36.447 s  0x102 brake  80 %     fv=1461   DROP   crypto device unavailable for 4.3 s, not accepted
+RX    +40.746 s  0x101 speed  25 km/h  fv=1462   ACCEPT after 1488 ms (the driver was restarting)
+---- receiver ----
+frames received : 5453
+accepted 4956, rejected 496 (bad MAC 205, replay 99, malformed 126, unknown id 66), dropped 1
+receive window : 61.22 s from the first frame to the last, 89 frames/s
+verify time    : n=5260  min 122  median 836  p99 9829  p99.9 634621  max 1487933 us
+verify > 100 ms: 6 frame(s)
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 5000, received: 4957
+genuine frames accepted       : 4956 / 4957
+genuine frames dropped        : 1  (device unavailable: fail closed)
+attack frames rejected        : 496 / 496
+genuine frames lost on the bus: 43
+attack frames sent            : 500 (the attacker's own record), received: 496
+  forge      :    50 sent,    49 received:    49 rejected (bad MAC 49, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :    50 sent,    50 received:    50 rejected (bad MAC 50, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :   200 sent,   198 received:   198 rejected (bad MAC 106, replay 0, malformed 76, unknown id 16), 0 dropped, 0 accepted
+  replay     :   100 sent,    99 received:    99 rejected (bad MAC 0, replay 99, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :    50 sent,    50 received:    50 rejected (bad MAC 0, replay 0, malformed 50, unknown id 0), 0 dropped, 0 accepted
+  unknown id :    50 sent,    50 received:    50 rejected (bad MAC 0, replay 0, malformed 0, unknown id 50), 0 dropped, 0 accepted
+bit positions flipped         : 192 / 192 sent, 190 / 192 received and rejected
+wrong verdicts                : 0
+ECU A: driver exits in this run: 3, running now as pid 5652502
+ECU B: driver exits in this run: 5, running now as pid 6529051
+pci            : B0:D6:F0 (1af4:1054) irq 263 (MSI-X, 2 vectors, interrupt service thread)
+
+=== secoc: 5. load, receiver at priority 10, -q 1 ===
+plan: 2000 frames, one every 5000 us; 0 attack frames, one every 10 ms; receiver at priority 10; load 16 s; faults 0
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 2000 frames, one every 5000 us
+send rate      : 2000 frames in 15.37 s = 130 frames/s (schedule 200 frames/s), 925 late
+MAC time (send): n=2000  min 241  median 742  p99 3443  p99.9 5723  max 9674 us
+sender: 2000 frames sent, 0 not sent
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+---- receiver ----
+frames received : 2000
+accepted 2000, rejected 0 (bad MAC 0, replay 0, malformed 0, unknown id 0), dropped 0
+receive window : 15.33 s from the first frame to the last, 130 frames/s
+verify time    : n=2000  min 174  median 5616  p99 11606  p99.9 15918  max 37401 us
+verify > 100 ms: 0 frame(s)
+rate: 4 client(s) x 65536-byte requests for 16.1 s: 9845 requests, 612 requests/s, 40.1 MB/s, failed 0
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 2000, received: 2000
+genuine frames accepted       : 2000 / 2000
+attack frames rejected        : 0 / 0
+genuine frames lost on the bus: 0
+attack frames sent            : 0 (the attacker's own record), received: 0
+  forge      :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  replay     :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  unknown id :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+bit positions flipped         : 0 / 192 sent, 0 / 192 received and rejected
+wrong verdicts                : 0
+
+=== secoc: 5. load, receiver at priority 30, -q 1 ===
+plan: 2000 frames, one every 5000 us; 0 attack frames, one every 10 ms; receiver at priority 30; load 16 s; faults 0
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 2000 frames, one every 5000 us
+send rate      : 2000 frames in 15.30 s = 131 frames/s (schedule 200 frames/s), 920 late
+MAC time (send): n=2000  min 227  median 730  p99 3172  p99.9 11691  max 15843 us
+sender: 2000 frames sent, 0 not sent
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+---- receiver ----
+frames received : 2000
+accepted 2000, rejected 0 (bad MAC 0, replay 0, malformed 0, unknown id 0), dropped 0
+receive window : 15.26 s from the first frame to the last, 131 frames/s
+verify time    : n=2000  min 208  median 1121  p99 4330  p99.9 15994  max 19155 us
+verify > 100 ms: 0 frame(s)
+rate: 4 client(s) x 65536-byte requests for 16.1 s: 9681 requests, 602 requests/s, 39.5 MB/s, failed 0
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 2000, received: 2000
+genuine frames accepted       : 2000 / 2000
+attack frames rejected        : 0 / 0
+genuine frames lost on the bus: 0
+attack frames sent            : 0 (the attacker's own record), received: 0
+  forge      :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  replay     :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  unknown id :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+bit positions flipped         : 0 / 192 sent, 0 / 192 received and rejected
+wrong verdicts                : 0
+pci            : B0:D6:F0 (1af4:1054) irq 263 (MSI-X, 2 vectors, interrupt service thread)
+in flight      : at most 4 (-q), now 0, peak 0; submitted while 0/1/2/3 others were in flight: 0/0/0/0; 0 waits for a slot, 0 urgent
+
+=== secoc: 5. load, receiver at priority 30, -q 4 ===
+plan: 2000 frames, one every 5000 us; 0 attack frames, one every 10 ms; receiver at priority 30; load 16 s; faults 0
+sender ECU: MAC on vcrypto (tag hw), to 10.77.0.2:5600, 2000 frames, one every 5000 us
+send rate      : 2000 frames in 15.06 s = 133 frames/s (schedule 200 frames/s), 919 late
+MAC time (send): n=2000  min 288  median 761  p99 3462  p99.9 5485  max 6291 us
+sender: 2000 frames sent, 0 not sent
+receiver ECU: verifying on vcrypto (tag hw), udp port 5600, receive buffer 1048576 bytes
+---- receiver ----
+frames received : 2000
+accepted 2000, rejected 0 (bad MAC 0, replay 0, malformed 0, unknown id 0), dropped 0
+receive window : 15.03 s from the first frame to the last, 133 frames/s
+verify time    : n=2000  min 249  median 1893  p99 4954  p99.9 8267  max 34195 us
+verify > 100 ms: 0 frame(s)
+rate: 4 client(s) x 65536-byte requests for 16.1 s: 13217 requests, 822 requests/s, 53.9 MB/s, failed 0
+---- score (receiver's verdicts vs. the sender's own record) ----
+frames sent by ECU A          : 2000, received: 2000
+genuine frames accepted       : 2000 / 2000
+attack frames rejected        : 0 / 0
+genuine frames lost on the bus: 0
+attack frames sent            : 0 (the attacker's own record), received: 0
+  forge      :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  wrongkey   :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  bitflip    :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  replay     :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  malformed  :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+  unknown id :     0 sent,     0 received:     0 rejected (bad MAC 0, replay 0, malformed 0, unknown id 0), 0 dropped, 0 accepted
+bit positions flipped         : 0 / 192 sent, 0 / 192 received and rejected
+wrong verdicts                : 0
+pci            : B0:D6:F0 (1af4:1054) irq 263 (MSI-X, 2 vectors, interrupt service thread)
+
+=== secoc series: the drivers afterwards ===
+errors         : 0
+completions    : 149 at once, 9371 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+errors         : 0
+completions    : 1 at once, 255 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+secoc series: finished

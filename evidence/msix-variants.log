@@ -1,0 +1,86 @@
+# Lines starting with # were added. Everything else is the unedited output of tests/msix-guest.sh
+# on QNX OS 8.0 x86_64 in QEMU (TCG), 14 Dec 2026: two boots of the same image, each with one
+# more property on the virtio-crypto device. See docs/MSIX.md.
+
+# QEMU: -device virtio-crypto-pci,id=crypto0,cryptodev=cryp0,vectors=1
+# sh ./msix-guest.sh one-vector
+QNX qnxdev 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+	vid/did: 1af4/1054
+  pci-tool: Capabilities list (6):
+  pci-tool: 11 (MSI-X) --> 09 (VEND) --> 09 (VEND) --> 09 (VEND) --> 09 (VEND) --+
+  pci-tool: 09 (VEND)
+VARIANT one-vector, 1  the device offers a single MSI-X vector: it carries the virtqueues
+  ok    pci-tool lists an MSI-X capability for the device
+  | devc-vcrypto: MSI-X: 1 vector, IRQ 259 for the virtqueues
+  | devc-vcrypto: attached to IRQ 259 (MSI-X, 1 vector, interrupt service thread)
+  ok    one vector, used for the virtqueues
+  KAT: 0 failed; cross-check: 0/120 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 259 (MSI-X, 1 vector, interrupt service thread)
+  completions    : 67 at once, 921 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    the status page names MSI-X with one vector
+  ok    every sleeping request was woken by its interrupt, none by the watchdog
+  ok    there is no thread for configuration changes
+  tid thread name          prio 
+    1 1                     10r 
+    2 vcrypto-irq           63f 
+    3 vcrypto-signal        10r 
+VARIANT one-vector, 2  three SIGKILLs in a row: nothing of MSI-X is left behind
+  | devc-vcrypto: MSI-X: 1 vector, IRQ 259 for the virtqueues
+  | devc-vcrypto: attached to IRQ 259 (MSI-X, 1 vector, interrupt service thread)
+  ok    the same vector again, the same IRQ number
+  ok    the successor did not find MSI-X still enabled (pci-server had cleaned up)
+  KAT: 0 failed; cross-check: 0/30 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 259 (MSI-X, 1 vector, interrupt service thread)
+  completions    : 1 at once, 447 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    woken by interrupt, none by the watchdog
+VARIANT one-vector, 3  -I intx: the interrupt line on the same device
+  | devc-vcrypto: MSI-X not tried (-I intx): INTx line, IRQ 10
+  | devc-vcrypto: attached to IRQ 10 (interrupt service thread)
+  ok    MSI-X is not touched
+  KAT: 0 failed; cross-check: 0/30 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
+  completions    : 2 at once, 446 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    the status page shows the plain interrupt line
+  ok    woken by the line interrupt, none by the watchdog
+RESULT msix one-vector: 14 checks passed, 0 failed
+# exit status 0
+
+# QEMU: -device virtio-crypto-pci,id=crypto0,cryptodev=cryp0,vectors=0
+# sh ./msix-guest.sh no-msix
+QNX qnxdev 8.0.0 2026/10/30-09:10:05EDT x86pc x86_64
+	vid/did: 1af4/1054
+  pci-tool: Capabilities list (5):
+  pci-tool: 09 (VEND) --> 09 (VEND) --> 09 (VEND) --> 09 (VEND) --> 09 (VEND)
+VARIANT no-msix, 1  a PCI device without the MSI-X capability: the interrupt line, nothing to report
+  ok    pci-tool lists capabilities for the device, and MSI-X is not among them
+  | devc-vcrypto: attached to IRQ 10 (interrupt service thread)
+  ok    the driver's log has no line about MSI-X
+  KAT: 0 failed; cross-check: 0/120 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
+  completions    : 4 at once, 984 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    the status page shows the plain interrupt line
+  ok    woken by the line interrupt, none by the watchdog
+  ok    there is no thread for configuration changes
+  tid thread name          prio 
+    1 1                     10r 
+    2 vcrypto-irq           63f 
+    3 vcrypto-signal        10r 
+VARIANT no-msix, 2  three SIGKILLs in a row, then a start
+  | devc-vcrypto: attached to IRQ 10 (interrupt service thread)
+  ok    still no line about MSI-X
+  KAT: 0 failed; cross-check: 0/30 requests failed
+  ok    known answers and the cross-check against OpenSSL are correct
+  pci            : B0:D5:F0 (1af4:1054) irq 10 (interrupt service thread)
+  completions    : 2 at once, 446 woken by interrupt, 0 by the lost-interrupt watchdog, 0 by spin (-s)
+  configuration-change interrupts handled: 0
+  ok    woken by the line interrupt, none by the watchdog
+RESULT msix no-msix: 9 checks passed, 0 failed
+# exit status 0
